@@ -36,39 +36,15 @@ type = "multi_line_text_field"
 [webhooks]
 api_version = "2027-01"
 
-  [[webhooks.subscriptions]]
-  uri = "/webhooks/app/uninstalled"
-  topics = [ "app/uninstalled" ]
-
-  [[webhooks.subscriptions]]
-  uri = "/webhooks/app/scopes_update"
-  topics = [ "app/scopes_update" ]
-
-[events]
-api_version = "2026-10"
-
-  [[events.subscription]]
-  handle = "product-price-change"
-  topic = "Product"
-  actions = [ "update" ]
-  triggers = [ "product.variants.price", "product.variants.compareAtPrice" ]
-  uri = "/webhooks/products/update"
-  query = """
-  query product_variant_price_change($productId: ID!, $variantsId: ID!) {
-    product(id: $productId) {
-      id
-      title
-      status
-    }
-    productVariant(id: $variantsId) {
-      id
-      title
-      price
-      compareAtPrice
-    }
-  }
-  """
-  query_filter = "product.status:'ACTIVE'"
+# TEMPORAIRE (dev en --use-localhost) : Shopify refuse les webhooks vers localhost.
+# À remettre avant la mise en production (et en phase 3 pour la synchro des variantes).
+#  [[webhooks.subscriptions]]
+#  uri = "/webhooks/app/uninstalled"
+#  topics = [ "app/uninstalled" ]
+#
+#  [[webhooks.subscriptions]]
+#  uri = "/webhooks/app/scopes_update"
+#  topics = [ "app/scopes_update" ]
 
 [auth]
 redirect_urls = [ "https://example.com/api/auth" ]
