@@ -32,3 +32,45 @@ model Session {
   refreshToken        String?
   refreshTokenExpires DateTime?
 }
+
+// ---------- BOBW BUNDLES ----------
+
+// Un bundle = un produit "pack" Shopify + ses composants.
+model Bundle {
+  id               Int               @id @default(autoincrement())
+  shop             String
+  // Produit pack créé dans Shopify (gid://shopify/Product/...)
+  productId        String            @unique
+  title            String
+  status           String            @default("DRAFT")
+  // "auto" | "eur" | "percent"
+  priceMode        String            @default("eur")
+  // Prix du pack en centimes (ex. 4990 = 49,90 €)
+  priceCents       Int
+  compareAtCents   Int?
+  variantCount     Int               @default(1)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  components       BundleComponent[]
+
+  @@index([shop])
+}
+
+// Un produit simple inclus dans le bundle.
+model BundleComponent {
+  id             Int     @id @default(autoincrement())
+  bundleId       Int
+  bundle         Bundle  @relation(fields: [bundleId], references: [id], onDelete: Cascade)
+  position       Int
+  productId      String
+  productTitle   String
+  quantity       Int     @default(1)
+  // Variantes choisies, liées par identifiant (JSON : [{ id, title, price }])
+  variantsJson   String
+  // Part du prix du pack pour ce composant (quantité incluse), en centimes
+  amountCents    Int
+  // Pourcentage saisi (mode "percent" seulement)
+  percent        Float?
+
+  @@index([bundleId])
+}

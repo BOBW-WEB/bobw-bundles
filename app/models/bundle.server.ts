@@ -1,0 +1,437 @@
+// Logique serveur des bundles : enregistrement dans Shopify + base de données.
+import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
+import prisma from "../db.server";
+import {
+  buildPackVariants,
+  centsToString,
+  computeAllocation,
+  toCents,
+  toNumber,
+  type BundleMetafield,
+  type ComponentInput,
+  type ComponentVariant,
+  type PriceMode,
+} from "../lib/bundle-pricing";
+
+type Admin = AdminApiContext;
+
+/** Handle de la fonction Cart Transform (dossier extensions/bundle-price-split). */
+export const CART_TRANSFORM_HANDLE = "bundle-price-split";
+export const METAFIELD_NAMESPACE = "$app";
+export const METAFIELD_KEY = "bundle";
+
+export type BundleFormData = {
+  title: string;
+  descriptionHtml: string;
+  status: "ACTIVE" | "DRAFT" | "ARCHIVED";
+  tags: string; // séparés par des virgules
+  sku: string;
+  price: string; // "49.90"
+  compareAtPrice: string; // "" si vide
+  priceMode: PriceMode;
+  components: ComponentInput[];
+};
+
+export type SaveResult =
+  | { ok: true; bundleId: number }
+  | { ok: false; errors: string[] };
+
+async function gql<T = unknown>(admin: Admin, query: string, variables?: Record<string, unknown>) {
+  const response = await admin.graphql(query, { variables });
+  const json = (await response.json()) as { data?: T; errors?: unknown };
+  if (json.errors) {
+    throw new Error(`Erreur GraphQL : ${JSON.stringify(json.errors)}`);
+  }
+  return json.data as T;
+}
+
+/** Vérifie le formulaire et renvoie la liste des erreurs (vide si tout va bien). */
+export function validateBundle(data: BundleFormData) {
+  const errors: string[] = [];
+  if (!data.title.trim()) errors.push("Le titre du pack est obligatoire.");
+
+  const priceCents = toCents(data.price);
+  if (!Number.isFinite(priceCents) || priceCents <= 0) {
+    errors.push("Le prix du pack doit être un nombre supérieur à 0.");
+  }
+  const compareAtCents = data.compareAtPrice.trim() ? toCents(data.compareAtPrice) : null;
+  if (compareAtCents !== null && !Number.isFinite(compareAtCents)) {
+    errors.push("Le prix barré est invalide.");
+  }
+
+  if (data.components.length === 0) errors.push("Ajoute au moins un produit au bundle.");
+  if (data.components.length > 30) errors.push("30 produits maximum par bundle.");
+  for (const c of data.components) {
+    if (!Number.isInteger(c.quantity) || c.quantity < 1) {
+      errors.push(`Quantité invalide pour « ${c.productTitle} ».`);
+    }
+    if (c.variants.length === 0) {
+      errors.push(`Choisis au moins une variante pour « ${c.productTitle} ».`);
+    }
+  }
+
+  const allocation = computeAllocation(data.priceMode, priceCents, data.components);
+  if (!allocation.ok && allocation.error) errors.push(allocation.error);
+
+  const pack = buildPackVariants(data.components);
+  if (pack.error) errors.push(pack.error);
+
+  return { errors, priceCents, compareAtCents, allocation, pack };
+}
+
+/** Crée ou met à jour le bundle (produit pack Shopify + base de données). */
+export async function saveBundle(
+  admin: Admin,
+  shop: string,
+  data: BundleFormData,
+  bundleId: number | null,
+): Promise<SaveResult> {
+  const { errors, priceCents, compareAtCents, allocation, pack } = validateBundle(data);
+  if (errors.length > 0) return { ok: false, errors };
+
+  // Un pack ne peut pas contenir un autre pack.
+  const nested = await prisma.bundle.findFirst({
+    where: { shop, productId: { in: data.components.map((c) => c.productId) } },
+  });
+  if (nested) {
+    return { ok: false, errors: [`« ${nested.title} » est déjà un bundle : il ne peut pas être un composant.`] };
+  }
+
+  const existing = bundleId
+    ? await prisma.bundle.findFirst({ where: { id: bundleId, shop } })
+    : null;
+  if (bundleId && !existing) return { ok: false, errors: ["Bundle introuvable."] };
+
+  // Variantes déjà présentes sur le pack : on les réutilise pour garder leurs identifiants.
+  const existingVariantIds = new Map<string, string>();
+  if (existing) {
+    const data = await gql<{
+      product: {
+        variants: {
+          nodes: { id: string; selectedOptions: { name: string; value: string }[] }[];
+        };
+      } | null;
+    }>(
+      admin,
+      `#graphql
+      query BundleVariants($id: ID!) {
+        product(id: $id) {
+          variants(first: 250) {
+            nodes { id selectedOptions { name value } }
+          }
+        }
+      }`,
+      { id: existing.productId },
+    );
+    for (const v of data.product?.variants.nodes ?? []) {
+      const key = v.selectedOptions.map((o) => `${o.name}:${o.value}`).join("|");
+      existingVariantIds.set(key, v.id);
+    }
+  }
+
+  const multipleVariants = pack.variants.length > 1;
+  const tags = data.tags
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const variants = pack.variants.map((variant, index) => {
+    const metafield: BundleMetafield = {
+      v: 1,
+      price: priceCents,
+      components: variant.picks.map((pick, i) => ({
+        id: pick.id,
+        qty: data.components[i].quantity,
+        amount: allocation.amounts[i],
+      })),
+    };
+    const sku = data.sku.trim()
+      ? multipleVariants
+        ? `${data.sku.trim()}-${index + 1}`
+        : data.sku.trim()
+      : undefined;
+    return {
+      ...(existingVariantIds.get(variant.key) ? { id: existingVariantIds.get(variant.key) } : {}),
+      optionValues: variant.optionValues,
+      price: centsToString(priceCents),
+      compareAtPrice: compareAtCents ? centsToString(compareAtCents) : null,
+      // Le pack ne se vend qu'avec ses composants (sécurité si la fonction ne tourne pas).
+      requiresComponents: true,
+      // Le stock est celui des composants (vérifié au checkout), pas celui du pack.
+      inventoryItem: { tracked: false, ...(sku ? { sku } : {}) },
+      metafields: [
+        {
+          namespace: METAFIELD_NAMESPACE,
+          key: METAFIELD_KEY,
+          type: "json",
+          value: JSON.stringify(metafield),
+        },
+      ],
+    };
+  });
+
+  const input = {
+    title: data.title.trim(),
+    descriptionHtml: data.descriptionHtml,
+    status: data.status,
+    tags,
+    productOptions: pack.options.map((o) => ({
+      name: o.name,
+      values: o.values.map((name) => ({ name })),
+    })),
+    variants,
+  };
+
+  const result = await gql<{
+    productSet: {
+      product: { id: string; title: string; status: string } | null;
+      userErrors: { field: string[] | null; message: string }[];
+    };
+  }>(
+    admin,
+    `#graphql
+    mutation SaveBundleProduct($input: ProductSetInput!, $identifier: ProductSetIdentifiers) {
+      productSet(input: $input, identifier: $identifier, synchronous: true) {
+        product { id title status }
+        userErrors { field message }
+      }
+    }`,
+    {
+      input,
+      identifier: existing ? { id: existing.productId } : null,
+    },
+  );
+
+  const userErrors = result.productSet.userErrors;
+  if (userErrors.length > 0 || !result.productSet.product) {
+    return {
+      ok: false,
+      errors: userErrors.length
+        ? userErrors.map((e) => `Shopify : ${e.message}`)
+        : ["Shopify n'a pas renvoyé le produit."],
+    };
+  }
+  const product = result.productSet.product;
+
+  const componentRows = data.components.map((c, i) => ({
+    position: i,
+    productId: c.productId,
+    productTitle: c.productTitle,
+    quantity: c.quantity,
+    variantsJson: JSON.stringify(c.variants),
+    amountCents: allocation.amounts[i],
+    percent: data.priceMode === "percent" ? toNumber(c.value) : null,
+  }));
+
+  const bundleData = {
+    shop,
+    productId: product.id,
+    title: product.title,
+    status: product.status,
+    priceMode: data.priceMode,
+    priceCents,
+    compareAtCents,
+    variantCount: pack.variants.length,
+  };
+
+  const saved = await prisma.$transaction(async (tx) => {
+    if (existing) {
+      await tx.bundleComponent.deleteMany({ where: { bundleId: existing.id } });
+      return tx.bundle.update({
+        where: { id: existing.id },
+        data: { ...bundleData, components: { create: componentRows } },
+      });
+    }
+    return tx.bundle.create({
+      data: { ...bundleData, components: { create: componentRows } },
+    });
+  });
+
+  return { ok: true, bundleId: saved.id };
+}
+
+/** Données du formulaire pour un bundle existant (produit Shopify + base de données). */
+export async function loadBundleForm(admin: Admin, shop: string, bundleId: number) {
+  const bundle = await prisma.bundle.findFirst({
+    where: { id: bundleId, shop },
+    include: { components: { orderBy: { position: "asc" } } },
+  });
+  if (!bundle) return null;
+
+  const data = await gql<{
+    product: {
+      id: string;
+      title: string;
+      descriptionHtml: string;
+      status: "ACTIVE" | "DRAFT" | "ARCHIVED";
+      tags: string[];
+      variants: { nodes: { sku: string | null }[] };
+    } | null;
+  }>(
+    admin,
+    `#graphql
+    query BundleProduct($id: ID!) {
+      product(id: $id) {
+        id title descriptionHtml status tags
+        variants(first: 1) { nodes { sku } }
+      }
+    }`,
+    { id: bundle.productId },
+  );
+
+  const product = data.product;
+  const firstSku = product?.variants.nodes[0]?.sku ?? "";
+  const sku = bundle.variantCount > 1 ? firstSku.replace(/-1$/, "") : firstSku;
+
+  const form: BundleFormData = {
+    title: product?.title ?? bundle.title,
+    descriptionHtml: product?.descriptionHtml ?? "",
+    status: (product?.status ?? bundle.status) as BundleFormData["status"],
+    tags: (product?.tags ?? []).join(", "),
+    sku,
+    price: centsToString(bundle.priceCents),
+    compareAtPrice: bundle.compareAtCents ? centsToString(bundle.compareAtCents) : "",
+    priceMode: bundle.priceMode as PriceMode,
+    components: bundle.components.map((c) => ({
+      productId: c.productId,
+      productTitle: c.productTitle,
+      quantity: c.quantity,
+      variants: JSON.parse(c.variantsJson) as ComponentVariant[],
+      value:
+        bundle.priceMode === "percent"
+          ? String(c.percent ?? "")
+          : centsToString(c.amountCents),
+    })),
+  };
+
+  return { bundle, form, productMissing: !product };
+}
+
+/** Liste des bundles de la boutique, avec les infos à jour du produit Shopify. */
+export async function listBundles(admin: Admin, shop: string) {
+  const bundles = await prisma.bundle.findMany({
+    where: { shop },
+    include: { components: { orderBy: { position: "asc" } } },
+    orderBy: { updatedAt: "desc" },
+  });
+  if (bundles.length === 0) return [];
+
+  const data = await gql<{
+    nodes: ({
+      id: string;
+      title: string;
+      status: string;
+      totalInventory: number | null;
+      featuredMedia: { preview: { image: { url: string } | null } | null } | null;
+    } | null)[];
+  }>(
+    admin,
+    `#graphql
+    query BundleProducts($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        ... on Product {
+          id title status totalInventory
+          featuredMedia { preview { image { url(transform: { maxWidth: 80 }) } } }
+        }
+      }
+    }`,
+    { ids: bundles.map((b) => b.productId) },
+  );
+  const byId = new Map(
+    data.nodes.filter((n): n is NonNullable<typeof n> => !!n && "id" in n).map((n) => [n.id, n]),
+  );
+
+  return bundles.map((b) => {
+    const product = byId.get(b.productId);
+    return {
+      id: b.id,
+      productId: b.productId,
+      title: product?.title ?? b.title,
+      status: product?.status ?? "SUPPRIMÉ",
+      productMissing: !product,
+      imageUrl: product?.featuredMedia?.preview?.image?.url ?? null,
+      price: centsToString(b.priceCents),
+      compareAtPrice: b.compareAtCents ? centsToString(b.compareAtCents) : null,
+      priceMode: b.priceMode,
+      variantCount: b.variantCount,
+      components: b.components.map((c) => ({
+        title: c.productTitle,
+        quantity: c.quantity,
+        amount: centsToString(c.amountCents),
+      })),
+      updatedAt: b.updatedAt.toISOString(),
+    };
+  });
+}
+
+/** Supprime le bundle : le produit pack dans Shopify (si demandé) et la fiche dans l'app. */
+export async function deleteBundle(
+  admin: Admin,
+  shop: string,
+  bundleId: number,
+  deleteProduct: boolean,
+) {
+  const bundle = await prisma.bundle.findFirst({ where: { id: bundleId, shop } });
+  if (!bundle) return { ok: false, errors: ["Bundle introuvable."] };
+
+  if (deleteProduct) {
+    const data = await gql<{
+      productDelete: { userErrors: { message: string }[] };
+    }>(
+      admin,
+      `#graphql
+      mutation DeleteBundleProduct($input: ProductDeleteInput!) {
+        productDelete(input: $input) { deletedProductId userErrors { message } }
+      }`,
+      { input: { id: bundle.productId } },
+    );
+    const errs = data.productDelete.userErrors;
+    // Si le produit n'existe déjà plus, on continue quand même.
+    if (errs.length > 0 && !errs.some((e) => /not exist|introuvable|not found/i.test(e.message))) {
+      return { ok: false, errors: errs.map((e) => `Shopify : ${e.message}`) };
+    }
+  }
+  await prisma.bundle.delete({ where: { id: bundle.id } });
+  return { ok: true, errors: [] };
+}
+
+/**
+ * Active la fonction Cart Transform sur la boutique (une seule fois).
+ * C'est elle qui découpe le pack au panier avec le prix choisi par composant.
+ */
+export async function ensureCartTransform(admin: Admin) {
+  try {
+    const data = await gql<{
+      cartTransforms: { nodes: { id: string; functionId: string }[] };
+    }>(
+      admin,
+      `#graphql
+      query CartTransforms { cartTransforms(first: 5) { nodes { id functionId } } }`,
+    );
+    if (data.cartTransforms.nodes.length > 0) return { active: true as const };
+
+    const created = await gql<{
+      cartTransformCreate: {
+        cartTransform: { id: string } | null;
+        userErrors: { message: string }[];
+      };
+    }>(
+      admin,
+      `#graphql
+      mutation ActivateCartTransform($handle: String!) {
+        cartTransformCreate(functionHandle: $handle, blockOnFailure: false) {
+          cartTransform { id }
+          userErrors { message }
+        }
+      }`,
+      { handle: CART_TRANSFORM_HANDLE },
+    );
+    const errors = created.cartTransformCreate.userErrors;
+    if (errors.length > 0) {
+      return { active: false as const, error: errors.map((e) => e.message).join(" ") };
+    }
+    return { active: true as const };
+  } catch (error) {
+    return { active: false as const, error: (error as Error).message };
+  }
+}

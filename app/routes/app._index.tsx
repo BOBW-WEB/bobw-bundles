@@ -1,352 +1,160 @@
-import { useEffect } from "react";
-import type {
-  ActionFunctionArgs,
-  HeadersFunction,
-  LoaderFunctionArgs,
-} from "react-router";
-import { useFetcher } from "react-router";
-import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
+// Liste des bundles.
+import { useMemo, useState } from "react";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { authenticate } from "../shopify.server";
+import { ensureCartTransform, listBundles } from "../models/bundle.server";
+import { Field } from "../components/Field";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
-
-  return null;
+  const { admin, session } = await authenticate.admin(request);
+  const [bundles, cartTransform] = await Promise.all([
+    listBundles(admin, session.shop),
+    ensureCartTransform(admin),
+  ]);
+  return { bundles, cartTransform };
 };
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
-  const color = ["Red", "Orange", "Yellow", "Green"][
-    Math.floor(Math.random() * 4)
-  ];
-  const response = await admin.graphql(
-    `#graphql
-      mutation populateProduct($product: ProductCreateInput!) {
-        productCreate(product: $product) {
-          product {
-            id
-            title
-            handle
-            status
-            variants(first: 10) {
-              edges {
-                node {
-                  id
-                  price
-                  barcode
-                  createdAt
-                }
-              }
-            }
-            demoInfo: metafield(namespace: "$app", key: "demo_info") {
-              jsonValue
-            }
-          }
-        }
-      }`,
-    {
-      variables: {
-        product: {
-          title: `${color} Snowboard`,
-          metafields: [
-            {
-              namespace: "$app",
-              key: "demo_info",
-              value: "Created by React Router Template",
-            },
-          ],
-        },
-      },
-    },
-  );
-  const responseJson = await response.json();
-
-  const product = responseJson.data!.productCreate!.product!;
-  const variantId = product.variants.edges[0]!.node!.id!;
-
-  const variantResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpdateVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
-      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
-        productVariants {
-          id
-          price
-          barcode
-          createdAt
-        }
-      }
-    }`,
-    {
-      variables: {
-        productId: product.id,
-        variants: [{ id: variantId, price: "100.00" }],
-      },
-    },
-  );
-
-  const variantResponseJson = await variantResponse.json();
-
-  const metaobjectResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpsertMetaobject($handle: MetaobjectHandleInput!, $values: JSON!) {
-      metaobjectUpsert(handle: $handle, values: $values) {
-        metaobject {
-          id
-          handle
-          values
-        }
-        userErrors {
-          field
-          message
-        }
-      }
-    }`,
-    {
-      variables: {
-        handle: {
-          type: "$app:example",
-          handle: "demo-entry",
-        },
-        values: {
-          title: "Demo Entry",
-          description:
-            "This metaobject was created by the Shopify app template to demonstrate the metaobject API.",
-        },
-      },
-    },
-  );
-
-  const metaobjectResponseJson = await metaobjectResponse.json();
-
-  return {
-    product: responseJson!.data!.productCreate!.product,
-    variant:
-      variantResponseJson!.data!.productVariantsBulkUpdate!.productVariants,
-    metaobject: metaobjectResponseJson!.data!.metaobjectUpsert!.metaobject,
-  };
+const STATUS_LABEL: Record<string, { label: string; tone: "success" | "neutral" | "warning" | "critical" }> = {
+  ACTIVE: { label: "Actif", tone: "success" },
+  DRAFT: { label: "Brouillon", tone: "neutral" },
+  ARCHIVED: { label: "Archivé", tone: "warning" },
+  UNLISTED: { label: "Non listé", tone: "neutral" },
 };
 
-export default function Index() {
-  const fetcher = useFetcher<typeof action>();
+const MODE_LABEL: Record<string, string> = {
+  eur: "Manuel €",
+  percent: "Manuel %",
+  auto: "Auto",
+};
 
-  const shopify = useAppBridge();
-  const isLoading =
-    ["loading", "submitting"].includes(fetcher.state) &&
-    fetcher.formMethod === "POST";
+export default function BundleList() {
+  const { bundles, cartTransform } = useLoaderData<typeof loader>();
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
 
-  useEffect(() => {
-    if (fetcher.data?.product?.id) {
-      shopify.toast.show("Product created");
-    }
-  }, [fetcher.data?.product?.id, shopify]);
-
-  const generateProduct = () => fetcher.submit({}, { method: "POST" });
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bundles.filter((b) => {
+      if (status !== "all" && b.status !== status) return false;
+      if (!q) return true;
+      return (
+        b.title.toLowerCase().includes(q) ||
+        b.components.some((c) => c.title.toLowerCase().includes(q))
+      );
+    });
+  }, [bundles, search, status]);
 
   return (
-    <s-page heading="Shopify app template">
-      <s-button slot="primary-action" onClick={generateProduct}>
-        Generate a product
+    <s-page heading="Bundles">
+      <s-button slot="primary-action" variant="primary" href="/app/bundles/new">
+        Créer un bundle
       </s-button>
 
-      <s-section heading="Congrats on creating a new Shopify app 🎉">
-        <s-paragraph>
-          This embedded app template uses{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/tools/app-bridge"
-            target="_blank"
-          >
-            App Bridge
-          </s-link>{" "}
-          interface examples like an{" "}
-          <s-link href="/app/additional">additional page in the app nav</s-link>
-          , as well as an{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            Admin GraphQL
-          </s-link>{" "}
-          mutation demo, to provide a starting point for app development.
-        </s-paragraph>
-      </s-section>
-      <s-section heading="Get started with products">
-        <s-paragraph>
-          Generate a product with GraphQL and get the JSON output for that
-          product. Learn more about the{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql/latest/mutations/productCreate"
-            target="_blank"
-          >
-            productCreate
-          </s-link>{" "}
-          mutation in our API references. Includes a product{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metafields"
-            target="_blank"
-          >
-            metafield
-          </s-link>{" "}
-          and{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metaobjects"
-            target="_blank"
-          >
-            metaobject
-          </s-link>
-          .
-        </s-paragraph>
-        <s-stack direction="inline" gap="base">
-          <s-button
-            onClick={generateProduct}
-            {...(isLoading ? { loading: true } : {})}
-          >
-            Generate a product
-          </s-button>
-          {fetcher.data?.product && (
-            <s-button
-              onClick={() => {
-                shopify.intents.invoke?.("edit:shopify/Product", {
-                  value: fetcher.data?.product?.id,
-                });
-              }}
-              target="_blank"
-              variant="tertiary"
-            >
-              Edit product
+      {!cartTransform.active && (
+        <s-banner tone="warning" heading="Répartition du prix au panier pas encore active">
+          <s-paragraph>
+            La fonction « bundle-price-split » n’est pas encore activée sur la boutique. Lance
+            l’app avec « shopify app dev » puis recharge cette page. Détail : {cartTransform.error}
+          </s-paragraph>
+        </s-banner>
+      )}
+
+      {bundles.length === 0 ? (
+        <s-section>
+          <s-stack gap="base" alignItems="center">
+            <s-heading>Aucun bundle pour l’instant</s-heading>
+            <s-paragraph>
+              Un bundle regroupe des produits existants dans un produit « pack », avec la
+              répartition du prix que tu choisis pour chaque produit.
+            </s-paragraph>
+            <s-button variant="primary" href="/app/bundles/new">
+              Créer mon premier bundle
             </s-button>
+          </s-stack>
+        </s-section>
+      ) : (
+        <s-section padding="none">
+          <s-table>
+            <s-grid slot="filters" gridTemplateColumns="2fr 1fr" gap="small-200">
+              <Field
+                tag="s-text-field"
+                label="Rechercher"
+                labelAccessibilityVisibility="exclusive"
+                placeholder="Rechercher un bundle ou un produit contenu"
+                value={search}
+                onValue={setSearch}
+              />
+              <Field
+                tag="s-select"
+                label="Statut"
+                labelAccessibilityVisibility="exclusive"
+                value={status}
+                onValue={setStatus}
+              >
+                <s-option value="all">Tous les statuts</s-option>
+                <s-option value="ACTIVE">Actif</s-option>
+                <s-option value="DRAFT">Brouillon</s-option>
+                <s-option value="ARCHIVED">Archivé</s-option>
+              </Field>
+            </s-grid>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Bundle</s-table-header>
+              <s-table-header>Produits inclus</s-table-header>
+              <s-table-header format="currency">Prix</s-table-header>
+              <s-table-header>Répartition</s-table-header>
+              <s-table-header>Variantes</s-table-header>
+              <s-table-header listSlot="secondary">Statut</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {filtered.map((b) => {
+                const st = STATUS_LABEL[b.status] ?? { label: b.status, tone: "critical" as const };
+                return (
+                  <s-table-row key={b.id} clickDelegate={`bundle-link-${b.id}`}>
+                    <s-table-cell>
+                      <s-stack direction="inline" gap="small" alignItems="center">
+                        <s-thumbnail
+                          src={b.imageUrl ?? undefined}
+                          alt={b.title}
+                          size="small-200"
+                        />
+                        <s-link id={`bundle-link-${b.id}`} href={`/app/bundles/${b.id}`}>
+                          {b.title}
+                        </s-link>
+                      </s-stack>
+                    </s-table-cell>
+                    <s-table-cell>
+                      {b.components
+                        .map((c) => `${c.quantity > 1 ? `${c.quantity} × ` : ""}${c.title} (${c.amount} €)`)
+                        .join(", ")}
+                    </s-table-cell>
+                    <s-table-cell>
+                      {b.price} €{b.compareAtPrice ? ` (barré ${b.compareAtPrice} €)` : ""}
+                    </s-table-cell>
+                    <s-table-cell>{MODE_LABEL[b.priceMode] ?? b.priceMode}</s-table-cell>
+                    <s-table-cell>{b.variantCount}</s-table-cell>
+                    <s-table-cell>
+                      {b.productMissing ? (
+                        <s-badge tone="critical">Produit supprimé</s-badge>
+                      ) : (
+                        <s-badge tone={st.tone}>{st.label}</s-badge>
+                      )}
+                    </s-table-cell>
+                  </s-table-row>
+                );
+              })}
+            </s-table-body>
+          </s-table>
+          {filtered.length === 0 && (
+            <s-box padding="base">
+              <s-text color="subdued">Aucun bundle ne correspond à la recherche.</s-text>
+            </s-box>
           )}
-        </s-stack>
-        {fetcher.data?.product && (
-          <s-section heading="productCreate mutation">
-            <s-stack direction="block" gap="base">
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  <code>{JSON.stringify(fetcher.data.product, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>productVariantsBulkUpdate mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  <code>{JSON.stringify(fetcher.data.variant, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>metaobjectUpsert mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre
-                  style={{
-                    margin: 0,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  <code>
-                    {JSON.stringify(fetcher.data.metaobject, null, 2)}
-                  </code>
-                </pre>
-              </s-box>
-            </s-stack>
-          </s-section>
-        )}
-      </s-section>
-
-      <s-section slot="aside" heading="App template specs">
-        <s-paragraph>
-          <s-text>Framework: </s-text>
-          <s-link href="https://reactrouter.com/" target="_blank">
-            React Router
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Interface: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/app-home/using-polaris-components"
-            target="_blank"
-          >
-            Polaris web components
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>API: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            GraphQL
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Custom data: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data"
-            target="_blank"
-          >
-            Metafields &amp; metaobjects
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Database: </s-text>
-          <s-link href="https://www.prisma.io/" target="_blank">
-            Prisma
-          </s-link>
-        </s-paragraph>
-      </s-section>
-
-      <s-section slot="aside" heading="Next steps">
-        <s-unordered-list>
-          <s-list-item>
-            Build an{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/getting-started/build-app-example"
-              target="_blank"
-            >
-              example app
-            </s-link>
-          </s-list-item>
-          <s-list-item>
-            Explore Shopify&apos;s API with{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/tools/graphiql-admin-api"
-              target="_blank"
-            >
-              GraphiQL
-            </s-link>
-          </s-list-item>
-        </s-unordered-list>
-      </s-section>
+        </s-section>
+      )}
     </s-page>
   );
 }
 
-export const headers: HeadersFunction = (headersArgs) => {
-  return boundary.headers(headersArgs);
-};
+export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);
