@@ -8,9 +8,13 @@ generator client {
 // Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
 // enough when changing adapters.
 // See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+// PostgreSQL (Neon, via Vercel). DATABASE_URL = connexion "poolée" (pour l'app),
+// DATABASE_URL_UNPOOLED = connexion directe (pour les migrations). Les deux sont
+// créées automatiquement par l'intégration Neon de Vercel.
 datasource db {
-  provider = "sqlite"
-  url      = "file:dev.sqlite"
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
 }
 
 model Session {

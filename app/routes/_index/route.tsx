@@ -30,9 +30,9 @@ export default function App() {
   return (
     <div className={styles.index}>
       <div className={styles.content}>
-        <h1 className={styles.heading}>A short heading about [your app]</h1>
+        <h1 className={styles.heading}>BOBW Bundles</h1>
         <p className={styles.text}>
-          A tagline about [your app] that describes your value proposition.
+          Create product bundles and choose exactly how the bundle price is split between products.
         </p>
         {showForm && (
           <Form className={styles.form} method="post">
@@ -48,18 +48,21 @@ export default function App() {
         )}
         <ul className={styles.list}>
           <li>
-            <strong>Product feature</strong>. Some detail about your feature and
-            its benefit to your customer.
+            <strong>Manual price split</strong>. Set each product&apos;s share of the
+            bundle price, in euros or percent, for accurate reports and refunds.
           </li>
           <li>
-            <strong>Product feature</strong>. Some detail about your feature and
-            its benefit to your customer.
+            <strong>Fast editing</strong>. Edit bundles one after another, in bulk
+            or straight from the list, with history and undo.
           </li>
           <li>
-            <strong>Product feature</strong>. Some detail about your feature and
-            its benefit to your customer.
+            <strong>Always in sync</strong>. Variants and stock follow your
+            products automatically, and the bundle sells out when a product does.
           </li>
         </ul>
+        <p className={styles.text}>
+          <a href="/privacy">Privacy policy</a>
+        </p>
       </div>
     </div>
   );
