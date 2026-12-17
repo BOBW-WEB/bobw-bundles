@@ -78,3 +78,35 @@ export function Field({
   if (error) props.error = error;
   return createElement(tag, props, children);
 }
+
+/** Case à cocher Polaris reliée à un state React. */
+export function Check({
+  checked,
+  onChecked,
+  label,
+  labelAccessibilityVisibility = "exclusive",
+}: {
+  checked: boolean;
+  onChecked: (checked: boolean) => void;
+  label: string;
+  labelAccessibilityVisibility?: "visible" | "exclusive";
+}) {
+  const ref = useRef<HTMLElement & { checked: boolean }>(null);
+  const onCheckedRef = useRef(onChecked);
+  onCheckedRef.current = onChecked;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const handler = () => onCheckedRef.current(Boolean(el.checked));
+    el.addEventListener("change", handler);
+    return () => el.removeEventListener("change", handler);
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el && el.checked !== checked) el.checked = checked;
+  }, [checked]);
+
+  return createElement("s-checkbox", { ref, label, labelAccessibilityVisibility });
+}

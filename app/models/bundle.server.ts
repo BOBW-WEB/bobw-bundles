@@ -5,6 +5,7 @@ import {
   buildPackVariants,
   centsToString,
   computeAllocation,
+  rescaleComponents,
   splitByWeights,
   toCents,
   toNumber,
@@ -31,6 +32,15 @@ export type BundleFormData = {
   compareAtPrice: string; // "" si vide
   priceMode: PriceMode;
   components: ComponentInput[];
+};
+
+export type SaveOptions = {
+  /** Regroupe plusieurs modifications faites en une fois (action groupée). */
+  groupId?: string;
+  /** Libellé affiché dans l'historique. */
+  label?: string;
+  /** Ne pas écrire dans l'historique (utilisé par « Annuler »). */
+  skipHistory?: boolean;
 };
 
 export type SaveResult =
@@ -86,6 +96,7 @@ export async function saveBundle(
   shop: string,
   data: BundleFormData,
   bundleId: number | null,
+  options: SaveOptions = {},
 ): Promise<SaveResult> {
   const { errors, priceCents, compareAtCents, allocation, pack } = validateBundle(data);
   if (errors.length > 0) return { ok: false, errors };
@@ -102,6 +113,12 @@ export async function saveBundle(
     ? await prisma.bundle.findFirst({ where: { id: bundleId, shop } })
     : null;
   if (bundleId && !existing) return { ok: false, errors: ["Bundle introuvable."] };
+
+  // État avant modification, pour pouvoir annuler.
+  const before =
+    existing && !options.skipHistory
+      ? (await loadBundleForm(admin, shop, existing.id))?.form ?? null
+      : null;
 
   // Variantes déjà présentes sur le pack : on les réutilise pour garder leurs identifiants.
   const existingVariantIds = new Map<string, string>();
@@ -247,6 +264,18 @@ export async function saveBundle(
       data: { ...bundleData, components: { create: componentRows } },
     });
   });
+
+  if (before && existing) {
+    await prisma.bundleHistory.create({
+      data: {
+        shop,
+        bundleId: existing.id,
+        groupId: options.groupId ?? crypto.randomUUID(),
+        label: options.label ?? `Modification de « ${saved.title} »`,
+        before: JSON.stringify(before),
+      },
+    });
+  }
 
   return { ok: true, bundleId: saved.id };
 }
@@ -421,6 +450,7 @@ export async function deleteBundle(
     }
   }
   await prisma.bundle.delete({ where: { id: bundle.id } });
+  await prisma.bundleHistory.deleteMany({ where: { shop, bundleId: bundle.id } });
   return { ok: true, errors: [] };
 }
 
@@ -569,4 +599,133 @@ export async function syncPriceFromShopify(admin: Admin, shop: string, bundleId:
   }
 
   return { changed: true, mixedPrices };
+}
+
+
+// ---------- Phase 2 : édition rapide, actions groupées, historique ----------
+
+export type QuickChange = {
+  title?: string;
+  /** "set" : nouveau prix en € ; "percent" : +10 ou -15 (%) */
+  price?: { mode: "set" | "percent"; value: string };
+  status?: BundleFormData["status"];
+  addTags?: string[];
+  removeTags?: string[];
+};
+
+/** Applique une modification rapide à plusieurs bundles (une seule entrée d'historique). */
+export async function quickUpdateBundles(
+  admin: Admin,
+  shop: string,
+  items: { id: number; change: QuickChange }[],
+  label: string,
+) {
+  const groupId = crypto.randomUUID();
+  const results: { id: number; title: string; ok: boolean; errors: string[] }[] = [];
+
+  for (const { id, change } of items) {
+    const loaded = await loadBundleForm(admin, shop, id);
+    if (!loaded) {
+      results.push({ id, title: `#${id}`, ok: false, errors: ["Bundle introuvable."] });
+      continue;
+    }
+    const form = { ...loaded.form };
+
+    if (change.title !== undefined && change.title.trim()) form.title = change.title.trim();
+    if (change.status) form.status = change.status;
+
+    if (change.addTags?.length || change.removeTags?.length) {
+      const tags = new Set(form.tags.split(",").map((t) => t.trim()).filter(Boolean));
+      change.addTags?.forEach((t) => tags.add(t));
+      const remove = new Set((change.removeTags ?? []).map((t) => t.toLowerCase()));
+      form.tags = [...tags].filter((t) => !remove.has(t.toLowerCase())).join(", ");
+    }
+
+    if (change.price) {
+      const oldCents = toCents(form.price);
+      let newCents: number;
+      if (change.price.mode === "set") {
+        newCents = toCents(change.price.value);
+      } else {
+        const pct = toNumber(change.price.value);
+        newCents = Number.isFinite(pct) ? Math.round(oldCents * (1 + pct / 100)) : NaN;
+      }
+      if (!Number.isFinite(newCents) || newCents <= 0) {
+        results.push({ id, title: form.title, ok: false, errors: ["Nouveau prix invalide."] });
+        continue;
+      }
+      form.price = centsToString(newCents);
+      form.components = rescaleComponents(form.priceMode, form.components, newCents);
+    }
+
+    try {
+      const result = await saveBundle(admin, shop, form, id, { groupId, label });
+      results.push({ id, title: form.title, ok: result.ok, errors: result.ok ? [] : result.errors });
+    } catch (error) {
+      results.push({ id, title: form.title, ok: false, errors: [(error as Error).message] });
+    }
+  }
+  return results;
+}
+
+/** Dernière action qu'on peut annuler. */
+export async function getLastAction(shop: string) {
+  const last = await prisma.bundleHistory.findFirst({
+    where: { shop, undone: false },
+    orderBy: { id: "desc" },
+  });
+  if (!last) return null;
+  const count = await prisma.bundleHistory.count({
+    where: { shop, groupId: last.groupId, undone: false },
+  });
+  return { label: last.label, count, createdAt: last.createdAt.toISOString() };
+}
+
+/** Annule la dernière action (toutes les modifications faites en même temps). */
+export async function undoLastAction(admin: Admin, shop: string) {
+  const last = await prisma.bundleHistory.findFirst({
+    where: { shop, undone: false },
+    orderBy: { id: "desc" },
+  });
+  if (!last) return { ok: false, errors: ["Rien à annuler."], label: "" };
+
+  const entries = await prisma.bundleHistory.findMany({
+    where: { shop, groupId: last.groupId, undone: false },
+    orderBy: { id: "desc" },
+  });
+  const errors: string[] = [];
+  for (const entry of entries) {
+    const before = JSON.parse(entry.before) as BundleFormData;
+    try {
+      const result = await saveBundle(admin, shop, before, entry.bundleId, { skipHistory: true });
+      if (!result.ok) errors.push(...result.errors);
+    } catch (error) {
+      errors.push((error as Error).message);
+    }
+    await prisma.bundleHistory.update({ where: { id: entry.id }, data: { undone: true } });
+  }
+  return { ok: errors.length === 0, errors, label: last.label };
+}
+
+/** Historique récent (affiché sous la liste). */
+export async function getHistory(shop: string, take = 15) {
+  const rows = await prisma.bundleHistory.findMany({
+    where: { shop },
+    orderBy: { id: "desc" },
+    take: 200,
+  });
+  const groups: { groupId: string; label: string; count: number; undone: boolean; createdAt: string }[] = [];
+  for (const row of rows) {
+    const g = groups.find((x) => x.groupId === row.groupId);
+    if (g) g.count++;
+    else
+      groups.push({
+        groupId: row.groupId,
+        label: row.label,
+        count: 1,
+        undone: row.undone,
+        createdAt: row.createdAt.toISOString(),
+      });
+  }
+  return groups.slice(0, take);
 }

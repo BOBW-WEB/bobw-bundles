@@ -1,5 +1,5 @@
 // Écran de création / modification d'un bundle.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher, useLoaderData, useNavigate } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
@@ -97,6 +97,18 @@ export default function BundleEditor() {
 
   const [form, setForm] = useState<BundleFormData>(loaderData.form);
   useEffect(() => setForm(loaderData.form), [loaderData.form]);
+  const isDirty = JSON.stringify(form) !== JSON.stringify(loaderData.form);
+
+  // Navigation Précédent / Suivant dans l'ordre de la liste (filtres compris).
+  const nav = useBundleNavigation(bundleId);
+  const goNextAfterSave = useRef(false);
+  const goTo = (id: number | undefined) => {
+    if (!id) return;
+    if (isDirty && !window.confirm("Des modifications ne sont pas enregistrées. Continuer sans enregistrer ?")) {
+      return;
+    }
+    navigate(`/app/bundles/${id}`);
+  };
 
   const isSaving = fetcher.state !== "idle";
   const serverErrors = fetcher.data && !fetcher.data.ok ? fetcher.data.errors ?? [] : [];
@@ -110,8 +122,15 @@ export default function BundleEditor() {
       return;
     }
     shopify.toast.show("Bundle enregistré");
+    if (goNextAfterSave.current) {
+      goNextAfterSave.current = false;
+      // Dernier bundle de la liste : on revient à la liste.
+      navigate(nav.next ? `/app/bundles/${nav.next}` : nav.back);
+      return;
+    }
+    goNextAfterSave.current = false;
     if (!bundleId && fetcher.data.bundleId) navigate(`/app/bundles/${fetcher.data.bundleId}`);
-  }, [fetcher.state, fetcher.data, bundleId, navigate, shopify]);
+  }, [fetcher.state, fetcher.data, bundleId, navigate, shopify, nav.next, nav.back]);
 
   const set = <K extends keyof BundleFormData>(key: K, value: BundleFormData[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
@@ -203,8 +222,22 @@ export default function BundleEditor() {
     allocation.ok &&
     !pack.error;
 
-  const save = () => {
+  // Pourquoi on ne peut pas enregistrer (affiché sous les boutons).
+  const blockReason = !form.title.trim()
+    ? "Le titre du pack est vide."
+    : !(Number.isFinite(priceCents) && priceCents > 0)
+      ? "Le prix du pack est vide ou invalide."
+      : form.components.length === 0
+        ? "Ajoute au moins un produit."
+        : pack.error
+          ? pack.error
+          : !allocation.ok
+            ? allocation.error ?? "La répartition du prix n’est pas complète."
+            : null;
+
+  const save = (thenNext = false) => {
     if (!canSave) return;
+    goNextAfterSave.current = thenNext;
     fetcher.submit({ intent: "save", data: form } as unknown as Record<string, never>, {
       method: "POST",
       encType: "application/json",
@@ -229,13 +262,13 @@ export default function BundleEditor() {
 
   return (
     <s-page heading={bundleId ? form.title || "Bundle" : "Nouveau bundle"}>
-      <s-link slot="breadcrumb-actions" href="/app">
+      <s-link slot="breadcrumb-actions" href={nav.back}>
         Bundles
       </s-link>
       <s-button
         slot="primary-action"
         variant="primary"
-        onClick={save}
+        onClick={() => save(false)}
         {...(isSaving ? { loading: true } : {})}
         {...(!canSave ? { disabled: true } : {})}
       >
@@ -245,6 +278,37 @@ export default function BundleEditor() {
         <s-button slot="secondary-actions" tone="critical" onClick={remove}>
           Supprimer
         </s-button>
+      )}
+
+      {bundleId && (
+        <s-box paddingBlockEnd="base">
+          <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
+            <s-stack direction="inline" gap="small-200" alignItems="center">
+              <s-button icon="chevron-left" {...(!nav.prev ? { disabled: true } : {})} onClick={() => goTo(nav.prev)}>
+                Précédent
+              </s-button>
+              {nav.total > 0 && (
+                <s-text color="subdued">
+                  {nav.position} / {nav.total}
+                </s-text>
+              )}
+              <s-button icon="chevron-right" {...(!nav.next ? { disabled: true } : {})} onClick={() => goTo(nav.next)}>
+                Suivant
+              </s-button>
+            </s-stack>
+            <s-button
+              variant="primary"
+              {...(!canSave ? { disabled: true } : {})}
+              onClick={() => save(true)}
+              {...(isSaving ? { loading: true } : {})}
+            >
+              {nav.next ? "Enregistrer et passer au suivant" : "Enregistrer et revenir à la liste"}
+            </s-button>
+          </s-stack>
+          {blockReason && (
+            <s-text tone="critical">Enregistrement impossible : {blockReason}</s-text>
+          )}
+        </s-box>
       )}
 
       {!cartTransform.active && (
@@ -482,6 +546,39 @@ export default function BundleEditor() {
       </s-section>
     </s-page>
   );
+}
+
+/**
+ * Lit l'ordre des bundles affichés dans la liste (mémorisé par la liste dans le navigateur)
+ * pour proposer Précédent / Suivant et le retour à la liste avec les mêmes filtres.
+ */
+function useBundleNavigation(bundleId: number | null) {
+  const [nav, setNav] = useState<{
+    prev?: number;
+    next?: number;
+    position: number;
+    total: number;
+    back: string;
+  }>({ position: 0, total: 0, back: "/app" });
+
+  useEffect(() => {
+    try {
+      const order = JSON.parse(sessionStorage.getItem("bobw.order") ?? "[]") as number[];
+      const search = sessionStorage.getItem("bobw.listSearch") ?? "";
+      const index = bundleId ? order.indexOf(bundleId) : -1;
+      setNav({
+        prev: index > 0 ? order[index - 1] : undefined,
+        next: index >= 0 && index < order.length - 1 ? order[index + 1] : undefined,
+        position: index + 1,
+        total: index >= 0 ? order.length : 0,
+        back: `/app${search}`,
+      });
+    } catch {
+      setNav({ position: 0, total: 0, back: "/app" });
+    }
+  }, [bundleId]);
+
+  return nav;
 }
 
 export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);

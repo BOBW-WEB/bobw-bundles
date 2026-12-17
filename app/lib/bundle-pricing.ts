@@ -253,3 +253,26 @@ export type BundleMetafield = {
   price: number;
   components: { id: string; qty: number; amount: number }[];
 };
+
+/**
+ * Nouveau prix du pack : recalcule les parts saisies.
+ * - mode € : au prorata des anciennes parts
+ * - mode % et auto : rien à changer (les % / le prorata s'appliquent au nouveau prix)
+ */
+export function rescaleComponents(
+  mode: PriceMode,
+  components: ComponentInput[],
+  newPriceCents: number,
+): ComponentInput[] {
+  if (mode !== "eur") return components;
+  const weights = components.map((c) => {
+    const cents = toCents(c.value);
+    return Number.isFinite(cents) && cents > 0 ? cents : 0;
+  });
+  const amounts = splitByWeights(
+    newPriceCents,
+    weights.every((w) => w === 0) ? components.map(() => 1) : weights,
+    components.map((c) => c.quantity),
+  );
+  return components.map((c, i) => ({ ...c, value: centsToString(amounts[i]) }));
+}

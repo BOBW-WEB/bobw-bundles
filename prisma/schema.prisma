@@ -74,3 +74,19 @@ model BundleComponent {
 
   @@index([bundleId])
 }
+
+// Historique des modifications (pour le bouton « Annuler la dernière action »).
+model BundleHistory {
+  id        Int      @id @default(autoincrement())
+  shop      String
+  bundleId  Int
+  // Les modifications faites en une fois (action groupée) partagent le même groupId.
+  groupId   String
+  label     String
+  // État du bundle AVANT la modification (JSON du formulaire)
+  before    String
+  undone    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([shop, createdAt])
+}
