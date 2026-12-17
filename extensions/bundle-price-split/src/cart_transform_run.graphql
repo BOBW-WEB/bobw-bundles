@@ -1,0 +1,24 @@
+# Données lues par la fonction pour chaque ligne du panier.
+# "bundle" = metafield de l'app posé sur chaque variante d'un pack.
+query CartTransformRunInput {
+  cart {
+    lines {
+      id
+      quantity
+      cost {
+        amountPerQuantity {
+          amount
+        }
+      }
+      merchandise {
+        __typename
+        ... on ProductVariant {
+          id
+          bundle: metafield(namespace: "$app", key: "bundle") {
+            jsonValue
+          }
+        }
+      }
+    }
+  }
+}

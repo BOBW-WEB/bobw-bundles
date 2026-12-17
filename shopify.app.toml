@@ -7,7 +7,7 @@ embedded = true
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products,write_metaobjects,write_metaobject_definitions"
+scopes = "write_products,write_inventory,read_locations,read_orders,write_cart_transforms,write_metaobjects,write_metaobject_definitions"
 
 [product.metafields.app.demo_info]
 type = "single_line_text_field"
@@ -16,6 +16,14 @@ description = "Tracks products created by the Shopify app template for developme
 
   [product.metafields.app.demo_info.access]
   admin = "merchant_read_write"
+
+[product.metafields.app.bundle_composition]
+type = "multi_line_text_field"
+name = "Composition du bundle"
+description = "Produits inclus et part du prix de chacun (géré par BOBW Bundles)"
+
+  [product.metafields.app.bundle_composition.access]
+  admin = "merchant_read"
 
 [metaobjects.app.example]
 name = "Example"
@@ -44,31 +52,19 @@ api_version = "2027-01"
   uri = "/webhooks/app/scopes_update"
   topics = [ "app/scopes_update" ]
 
-[events]
-api_version = "2026-10"
-
-  [[events.subscription]]
-  handle = "product-price-change"
-  topic = "Product"
-  actions = [ "update" ]
-  triggers = [ "product.variants.price", "product.variants.compareAtPrice" ]
+  # Phase 3 : synchro automatique des bundles quand un produit change
+  [[webhooks.subscriptions]]
   uri = "/webhooks/products/update"
-  query = """
-  query product_variant_price_change($productId: ID!, $variantsId: ID!) {
-    product(id: $productId) {
-      id
-      title
-      status
-    }
-    productVariant(id: $variantsId) {
-      id
-      title
-      price
-      compareAtPrice
-    }
-  }
-  """
-  query_filter = "product.status:'ACTIVE'"
+  topics = [ "products/update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/delete"
+  topics = [ "products/delete" ]
+
+  # Rupture du pack : recalcul du stock quand le stock d'un produit change
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/inventory_levels/update"
+  topics = [ "inventory_levels/update" ]
 
 [auth]
 redirect_urls = [ "https://example.com/api/auth" ]

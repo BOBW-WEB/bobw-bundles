@@ -32,3 +32,86 @@ model Session {
   refreshToken        String?
   refreshTokenExpires DateTime?
 }
+
+// ---------- BOBW BUNDLES ----------
+
+// Un bundle = un produit "pack" Shopify + ses composants.
+model Bundle {
+  id               Int               @id @default(autoincrement())
+  shop             String
+  // Produit pack créé dans Shopify (gid://shopify/Product/...)
+  productId        String            @unique
+  title            String
+  status           String            @default("DRAFT")
+  // "auto" | "eur" | "percent"
+  priceMode        String            @default("eur")
+  // Prix du pack en centimes (ex. 4990 = 49,90 €)
+  priceCents       Int
+  compareAtCents   Int?
+  variantCount     Int               @default(1)
+  // Ajouter automatiquement les nouvelles variantes des produits (ex. nouvelle taille)
+  includeNewVariants Boolean         @default(true)
+  // Alerte en attente (composant supprimé/archivé…) : le bundle demande une décision
+  alert            String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  components       BundleComponent[]
+
+  @@index([shop])
+}
+
+// Un produit simple inclus dans le bundle.
+model BundleComponent {
+  id             Int     @id @default(autoincrement())
+  bundleId       Int
+  bundle         Bundle  @relation(fields: [bundleId], references: [id], onDelete: Cascade)
+  position       Int
+  productId      String
+  productTitle   String
+  quantity       Int     @default(1)
+  // Variantes choisies, liées par identifiant (JSON : [{ id, title, price }])
+  variantsJson   String
+  // Toutes les variantes du produit vues à la dernière synchro (JSON : [id]) pour repérer les nouvelles
+  knownVariantsJson String @default("[]")
+  // Part du prix du pack pour ce composant (quantité incluse), en centimes
+  amountCents    Int
+  // Pourcentage saisi (mode "percent" seulement)
+  percent        Float?
+  // Montant verrouillé (mode €) : ne bouge pas quand le prix du pack change
+  locked         Boolean @default(false)
+
+  @@index([bundleId])
+}
+
+// Historique des modifications (pour le bouton « Annuler la dernière action »).
+model BundleHistory {
+  id        Int      @id @default(autoincrement())
+  shop      String
+  bundleId  Int
+  // Les modifications faites en une fois (action groupée) partagent le même groupId.
+  groupId   String
+  label     String
+  // État du bundle AVANT la modification (JSON du formulaire)
+  before    String
+  undone    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([shop, createdAt])
+}
+
+// Journal de synchronisation : ce qui a changé, quand, sur quels bundles.
+model SyncLog {
+  id          Int      @id @default(autoincrement())
+  shop        String
+  bundleId    Int?
+  bundleTitle String?
+  // "rename" | "variant-added" | "variant-removed" | "component-archived" | "component-deleted" | "price" | "error"
+  kind        String
+  message     String
+  // Demande une décision de l'utilisateur
+  needsAction Boolean  @default(false)
+  resolved    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@index([shop, createdAt])
+}
