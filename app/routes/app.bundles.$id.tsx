@@ -16,12 +16,15 @@ import {
   buildPackVariants,
   centsToString,
   computeAllocation,
+  splitKeepingLocked,
   toCents,
   formatEuros,
   normalPriceCents,
   type ComponentInput,
   type PriceMode,
 } from "../lib/bundle-pricing";
+import { getCatalogFilters } from "../models/catalog.server";
+import { productSearchQuery } from "../lib/catalog";
 import { Check, Field } from "../components/Field";
 import { ShareBar, ShareDot } from "../components/ShareBar";
 
@@ -39,12 +42,30 @@ const EMPTY_FORM: BundleFormData = {
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
-  const cartTransform = await ensureCartTransform(admin);
+  const [cartTransform, catalog] = await Promise.all([
+    ensureCartTransform(admin),
+    getCatalogFilters(admin),
+  ]);
 
   if (params.id === "new") {
+    // « Dupliquer » : /app/bundles/new?from=12 part d'une copie du bundle 12.
+    const fromId = Number(new URL(request.url).searchParams.get("from"));
+    const source = Number.isInteger(fromId) && fromId > 0
+      ? await loadBundleForm(admin, session.shop, fromId)
+      : null;
+    const form: BundleFormData = source
+      ? {
+          ...source.form,
+          title: `${source.form.title} (copie)`,
+          status: "DRAFT",
+          sku: "",
+        }
+      : EMPTY_FORM;
     return {
       bundleId: null,
-      form: EMPTY_FORM,
+      form,
+      duplicatedFrom: source ? source.form.title : null,
+      catalog,
       stock: null,
       alert: null as string | null,
       productId: null,
@@ -68,6 +89,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     priceSynced: result.priceSynced,
     mixedPrices: result.mixedPrices,
     cartTransform,
+    catalog,
+    duplicatedFrom: null as string | null,
   };
 };
 
@@ -97,8 +120,18 @@ type ActionResult = { ok: boolean; bundleId?: number; errors?: string[]; deleted
 
 export default function BundleEditor() {
   const loaderData = useLoaderData<typeof loader>();
-  const { bundleId, productId, productMissing, priceSynced, mixedPrices, cartTransform, stock, alert } =
-    loaderData;
+  const {
+    bundleId,
+    productId,
+    productMissing,
+    priceSynced,
+    mixedPrices,
+    cartTransform,
+    stock,
+    alert,
+    catalog,
+    duplicatedFrom,
+  } = loaderData;
   const shopify = useAppBridge();
   const navigate = useNavigate();
   const fetcher = useFetcher<ActionResult>();
@@ -106,6 +139,47 @@ export default function BundleEditor() {
   const [form, setForm] = useState<BundleFormData>(loaderData.form);
   useEffect(() => setForm(loaderData.form), [loaderData.form]);
   const isDirty = JSON.stringify(form) !== JSON.stringify(loaderData.form);
+
+  // Montants verrouillés : quand le prix du pack change, les autres produits s'ajustent.
+  // On recalcule toujours depuis la répartition d'avant la saisie du prix (pas d'erreurs d'arrondi).
+  const priceBase = useRef(loaderData.form.components);
+  const fromPriceChange = useRef(false);
+  useEffect(() => {
+    if (fromPriceChange.current) {
+      fromPriceChange.current = false;
+      return;
+    }
+    priceBase.current = form.components;
+  }, [form.components]);
+
+  const changePrice = (value: string) =>
+    setForm((f) => {
+      const cents = toCents(value);
+      const base = priceBase.current;
+      if (f.priceMode !== "eur" || !base.some((c) => c.locked) || !Number.isFinite(cents) || cents <= 0) {
+        return { ...f, price: value };
+      }
+      const amounts = splitKeepingLocked(
+        cents,
+        base.map((c) => {
+          const a = toCents(c.value);
+          return Number.isFinite(a) ? a : 0;
+        }),
+        base.map((c) => !!c.locked),
+        base.map((c) => c.quantity),
+      );
+      if (!amounts) return { ...f, price: value };
+      fromPriceChange.current = true;
+      return {
+        ...f,
+        price: value,
+        components: base.map((c, i) => ({ ...c, value: centsToString(amounts[i]) })),
+      };
+    });
+  const lockedTotal = form.components.reduce((sum, c) => {
+    const a = toCents(c.value);
+    return sum + (c.locked && Number.isFinite(a) ? a : 0);
+  }, 0);
 
   // Navigation Précédent / Suivant dans l'ordre de la liste (filtres compris).
   const nav = useBundleNavigation(bundleId);
@@ -116,6 +190,14 @@ export default function BundleEditor() {
       return;
     }
     navigate(`/app/bundles/${id}`);
+  };
+
+  const duplicate = () => {
+    if (!bundleId) return;
+    if (isDirty && !window.confirm("Des modifications ne sont pas enregistrées. Dupliquer quand même (sans elles) ?")) {
+      return;
+    }
+    navigate(`/app/bundles/new?from=${bundleId}`);
   };
 
   const isSaving = fetcher.state !== "idle";
@@ -161,13 +243,20 @@ export default function BundleEditor() {
       return { ...f, components: next };
     });
 
+  // Filtres du sélecteur de produits : collection, tag, vendeur.
+  const [pickFilter, setPickFilter] = useState({ collectionId: "", tag: "", vendor: "" });
+  const [showPickFilter, setShowPickFilter] = useState(false);
+  const filterQuery = productSearchQuery(pickFilter);
+
   // Ouvre le sélecteur de produits Shopify (recherche, filtres, choix des variantes).
   const pickProducts = async () => {
+    // Avec un filtre, on AJOUTE aux produits déjà choisis (ceux hors filtre sont gardés).
+    const merge = filterQuery !== "";
     const selection = await shopify.resourcePicker({
       type: "product",
       action: "select",
       multiple: true,
-      filter: { variants: true },
+      filter: { variants: true, ...(merge ? { query: filterQuery } : {}) },
       selectionIds: form.components.map((c) => ({
         id: c.productId,
         variants: c.variants.map((v) => ({ id: v.id })),
@@ -175,9 +264,8 @@ export default function BundleEditor() {
     });
     if (!selection) return;
 
-    setForm((f) => ({
-      ...f,
-      components: selection
+    setForm((f) => {
+      const picked = selection
         .filter((p) => p.id !== productId)
         .map((p) => {
           const previous = f.components.find((c) => c.productId === p.id);
@@ -195,9 +283,18 @@ export default function BundleEditor() {
             quantity: previous?.quantity ?? 1,
             variants,
             value: previous?.value ?? "",
+            locked: previous?.locked ?? false,
           };
-        }),
-    }));
+        });
+      if (!merge) return { ...f, components: picked };
+      return {
+        ...f,
+        components: [
+          ...f.components.map((c) => picked.find((p) => p.productId === c.productId) ?? c),
+          ...picked.filter((p) => !f.components.some((c) => c.productId === p.productId)),
+        ],
+      };
+    });
   };
 
   const priceCents = toCents(form.price);
@@ -212,14 +309,28 @@ export default function BundleEditor() {
   const fillProrata = () => {
     const auto = computeAllocation("auto", priceCents, form.components);
     if (!auto.ok) return;
+    // Mode € : les montants verrouillés sont gardés, le reste est réparti au prorata.
+    const amounts =
+      form.priceMode === "eur" && form.components.some((c) => c.locked)
+        ? splitKeepingLocked(
+            priceCents,
+            form.components.map((c) => {
+              const a = toCents(c.value);
+              return Number.isFinite(a) ? a : 0;
+            }),
+            form.components.map((c) => !!c.locked),
+            form.components.map((c) => c.quantity),
+            auto.amounts,
+          ) ?? auto.amounts
+        : auto.amounts;
     setForm((f) => ({
       ...f,
       components: f.components.map((c, i) => ({
         ...c,
         value:
           f.priceMode === "percent"
-            ? String(Math.round((auto.amounts[i] / priceCents) * 10000) / 100)
-            : centsToString(auto.amounts[i]),
+            ? String(Math.round((amounts[i] / priceCents) * 10000) / 100)
+            : centsToString(amounts[i]),
       })),
     }));
   };
@@ -285,6 +396,11 @@ export default function BundleEditor() {
         Enregistrer
       </s-button>
       {bundleId && (
+        <s-button slot="secondary-actions" icon="duplicate" onClick={duplicate}>
+          Dupliquer
+        </s-button>
+      )}
+      {bundleId && (
         <s-button slot="secondary-actions" tone="critical" onClick={remove}>
           Supprimer
         </s-button>
@@ -321,6 +437,15 @@ export default function BundleEditor() {
         </s-box>
       )}
 
+      {duplicatedFrom && (
+        <s-banner tone="info" heading={`Copie de « ${duplicatedFrom} »`}>
+          <s-paragraph>
+            Tout est repris : produits, variantes, quantités et répartition du prix. Change ce que
+            tu veux puis clique sur « Enregistrer » : un nouveau produit pack sera créé (en
+            brouillon). Le bundle d’origine ne bouge pas.
+          </s-paragraph>
+        </s-banner>
+      )}
       {!cartTransform.active && (
         <s-banner tone="warning" heading="Répartition du prix au panier pas encore active">
           <s-paragraph>
@@ -371,6 +496,72 @@ export default function BundleEditor() {
       {/* ---------- Produits du bundle ---------- */}
       <s-section heading="Produits du bundle">
         <s-stack gap="base">
+          {/* Filtres du sélecteur de produits */}
+          <s-stack direction="inline" gap="small-200" alignItems="center">
+            <s-button variant="tertiary" icon="filter" onClick={() => setShowPickFilter((v) => !v)}>
+              {showPickFilter ? "Masquer les filtres" : "Filtrer les produits par collection, tag ou vendeur"}
+            </s-button>
+            {filterQuery && !showPickFilter && <s-badge tone="info">Filtre actif</s-badge>}
+          </s-stack>
+          {showPickFilter && (
+            <s-box padding="base" background="subdued" borderRadius="base">
+              <s-stack gap="small">
+                <s-grid gridTemplateColumns="1fr 1fr 1fr auto" gap="small-200" alignItems="end">
+                  <Field
+                    tag="s-select"
+                    label="Collection"
+                    value={pickFilter.collectionId}
+                    onValue={(v) => setPickFilter((f) => ({ ...f, collectionId: v }))}
+                  >
+                    <s-option value="">Toutes</s-option>
+                    {catalog.collections.map((col) => (
+                      <s-option key={col.id} value={col.id}>
+                        {col.title}
+                      </s-option>
+                    ))}
+                  </Field>
+                  <Field
+                    tag="s-select"
+                    label="Tag"
+                    value={pickFilter.tag}
+                    onValue={(v) => setPickFilter((f) => ({ ...f, tag: v }))}
+                  >
+                    <s-option value="">Tous</s-option>
+                    {catalog.tags.map((t) => (
+                      <s-option key={t} value={t}>
+                        {t}
+                      </s-option>
+                    ))}
+                  </Field>
+                  <Field
+                    tag="s-select"
+                    label="Vendeur"
+                    value={pickFilter.vendor}
+                    onValue={(v) => setPickFilter((f) => ({ ...f, vendor: v }))}
+                  >
+                    <s-option value="">Tous</s-option>
+                    {catalog.vendors.map((v) => (
+                      <s-option key={v} value={v}>
+                        {v}
+                      </s-option>
+                    ))}
+                  </Field>
+                  <s-button
+                    variant="tertiary"
+                    onClick={() => setPickFilter({ collectionId: "", tag: "", vendor: "" })}
+                    {...(!filterQuery ? { disabled: true } : {})}
+                  >
+                    Effacer
+                  </s-button>
+                </s-grid>
+                <s-text color="subdued">
+                  {filterQuery
+                    ? "Le sélecteur ne montrera que les produits qui correspondent. Les produits choisis s’ajoutent à ceux déjà dans le bundle."
+                    : "Choisis un filtre puis clique sur le bouton pour ajouter des produits."}
+                </s-text>
+              </s-stack>
+            </s-box>
+          )}
           {form.components.length === 0 && (
             <s-box padding="large" border="base" borderRadius="base" background="subdued">
               <s-stack gap="small" alignItems="center">
@@ -402,7 +593,12 @@ export default function BundleEditor() {
                         <s-thumbnail src={c.imageUrl ?? undefined} alt={c.productTitle} size="small" />
                       </div>
                       <s-stack gap="small-300">
-                        <s-text type="strong">{c.productTitle}</s-text>
+                        <s-stack direction="inline" gap="small-200" alignItems="center">
+                          <s-text type="strong">{c.productTitle}</s-text>
+                          {c.locked && form.priceMode === "eur" && (
+                            <s-badge icon="lock" tone="info">Verrouillé</s-badge>
+                          )}
+                        </s-stack>
                         <s-text color="subdued">
                           Prix normal : {formatEuros(unitNormal)}
                           {c.quantity > 1 ? ` × ${c.quantity} = ${formatEuros(unitNormal * c.quantity)}` : ""}
@@ -476,6 +672,14 @@ export default function BundleEditor() {
                       </s-stack>
                     </s-box>
                   </s-grid>
+                  {form.priceMode === "eur" && (
+                    <Check
+                      label="Verrouiller ce montant (il ne bouge pas quand le prix du pack change)"
+                      labelAccessibilityVisibility="visible"
+                      checked={!!c.locked}
+                      onChecked={(on) => setComponent(index, { locked: on })}
+                    />
+                  )}
                 </s-stack>
               </s-box>
             );
@@ -606,7 +810,10 @@ export default function BundleEditor() {
             suffix="€"
             placeholder="0,00"
             value={form.price}
-            onValue={(v) => set("price", v)}
+            onValue={changePrice}
+            {...(form.priceMode === "eur" && lockedTotal > 0
+              ? { details: `Montants verrouillés : ${formatEuros(lockedTotal)}. Les autres produits s’ajustent quand tu changes le prix.` }
+              : {})}
           />
           <Field
             label="Prix barré (optionnel)"

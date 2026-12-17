@@ -77,6 +77,8 @@ model BundleComponent {
   amountCents    Int
   // Pourcentage saisi (mode "percent" seulement)
   percent        Float?
+  // Montant verrouillé (mode €) : ne bouge pas quand le prix du pack change
+  locked         Boolean @default(false)
 
   @@index([bundleId])
 }

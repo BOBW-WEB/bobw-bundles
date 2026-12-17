@@ -1,5 +1,5 @@
 // Liste des bundles : recherche, filtres, tri, édition rapide, actions groupées, historique.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
@@ -19,21 +19,23 @@ import {
   undoLastAction,
   type QuickChange,
 } from "../models/bundle.server";
+import { getCatalogFilters } from "../models/catalog.server";
 import { Check, Field, sanitizeDecimal } from "../components/Field";
 import { formatEuros, toCents } from "../lib/bundle-pricing";
 import { ShareDot } from "../components/ShareBar";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
-  const [bundles, cartTransform] = await Promise.all([
+  const [bundles, cartTransform, catalog] = await Promise.all([
     listBundles(admin, session.shop),
     ensureCartTransform(admin),
+    getCatalogFilters(admin),
   ]);
   const [lastAction, history] = await Promise.all([
     getLastAction(session.shop),
     getHistory(session.shop),
   ]);
-  return { bundles, cartTransform, lastAction, history };
+  return { bundles, cartTransform, lastAction, history, collections: catalog.collections };
 };
 
 // Changer un filtre ne recharge pas les données (tout est filtré dans le navigateur).
@@ -117,7 +119,7 @@ type PickedProduct = {
 type Draft = { title: string; price: string; status: string };
 
 export default function BundleList() {
-  const { bundles, cartTransform, lastAction, history } = useLoaderData<typeof loader>();
+  const { bundles, cartTransform, lastAction, history, collections } = useLoaderData<typeof loader>();
   const shopify = useAppBridge();
   const fetcher = useFetcher<ActionResult>();
   const isBusy = fetcher.state !== "idle";
@@ -127,6 +129,25 @@ export default function BundleList() {
   const search = searchParams.get("q") ?? "";
   const status = searchParams.get("status") ?? "all";
   const sort = searchParams.get("sort") ?? "recent";
+  const collection = searchParams.get("col") ?? "";
+
+  // Filtre par collection : on charge les produits de la collection choisie.
+  // Un bundle correspond si le pack OU un de ses produits est dans la collection.
+  const collectionFetcher = useFetcher<{ id: string | null; productIds: string[] }>();
+  const requestedCollection = useRef("");
+  useEffect(() => {
+    if (!collection || requestedCollection.current === collection) return;
+    requestedCollection.current = collection;
+    collectionFetcher.load(`/app/api/collection-products?id=${encodeURIComponent(collection)}`);
+  }, [collection, collectionFetcher]);
+  const collectionProducts = useMemo(
+    () =>
+      collection && collectionFetcher.data?.id === collection
+        ? new Set(collectionFetcher.data.productIds)
+        : null,
+    [collection, collectionFetcher.data],
+  );
+  const collectionLoading = !!collection && !collectionProducts;
   const setParam = (key: string, value: string, empty: string) => {
     const next = new URLSearchParams(searchParams);
     if (value && value !== empty) next.set(key, value);
@@ -138,6 +159,13 @@ export default function BundleList() {
     const q = search.trim().toLowerCase();
     const list = bundles.filter((b) => {
       if (status !== "all" && b.status !== status) return false;
+      if (collection) {
+        if (!collectionProducts) return false;
+        const inCollection =
+          collectionProducts.has(b.productId) ||
+          b.components.some((c) => collectionProducts.has(c.productId));
+        if (!inCollection) return false;
+      }
       if (!q) return true;
       return (
         b.title.toLowerCase().includes(q) ||
@@ -149,7 +177,7 @@ export default function BundleList() {
     if (sort === "price-asc") sorted.sort((a, b) => Number(a.price) - Number(b.price));
     if (sort === "price-desc") sorted.sort((a, b) => Number(b.price) - Number(a.price));
     return sorted;
-  }, [bundles, search, status, sort]);
+  }, [bundles, search, status, sort, collection, collectionProducts]);
 
   // Mémorise l'ordre affiché pour Précédent / Suivant dans l'écran du bundle.
   useEffect(() => {
@@ -517,7 +545,7 @@ export default function BundleList() {
 
           <s-section padding="none">
             <s-table>
-              <s-grid slot="filters" gridTemplateColumns="2fr 1fr 1fr auto" gap="small-200" alignItems="center">
+              <s-grid slot="filters" gridTemplateColumns="2fr 1fr 1fr 1fr auto" gap="small-200" alignItems="center">
                 <Field
                   label="Rechercher"
                   labelAccessibilityVisibility="exclusive"
@@ -536,6 +564,21 @@ export default function BundleList() {
                   <s-option value="ACTIVE">Actif</s-option>
                   <s-option value="DRAFT">Brouillon</s-option>
                   <s-option value="ARCHIVED">Archivé</s-option>
+                </Field>
+                <Field
+                  tag="s-select"
+                  label="Collection"
+                  labelAccessibilityVisibility="exclusive"
+                  value={collection}
+                  onValue={(v) => setParam("col", v, "")}
+                  {...(collectionLoading ? { details: "Chargement…" } : {})}
+                >
+                  <s-option value="">Toutes les collections</s-option>
+                  {collections.map((col) => (
+                    <s-option key={col.id} value={col.id}>
+                      {col.title}
+                    </s-option>
+                  ))}
                 </Field>
                 <Field
                   tag="s-select"

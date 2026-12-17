@@ -19,6 +19,11 @@ export type ComponentInput = {
   value: string;
   /** Image du produit (affichage seulement, pas enregistrée). */
   imageUrl?: string | null;
+  /**
+   * Mode € : montant verrouillé. Quand le prix du pack change,
+   * ce montant ne bouge pas et les autres produits s'ajustent.
+   */
+  locked?: boolean;
 };
 
 /** "12,50" ou "12.50" -> 1250 centimes. Renvoie NaN si invalide. */
@@ -133,6 +138,36 @@ export function splitByWeights(totalCents: number, weights: number[], quantities
   );
   amounts[remainderIndex] = totalCents - amounts.reduce((s, a) => s + a, 0);
   return amounts;
+}
+
+/**
+ * Répartit un nouveau prix en gardant les montants verrouillés.
+ * Les produits non verrouillés se partagent le reste selon `weights`
+ * (par défaut : leurs montants actuels).
+ * Renvoie null si c'est impossible (montants verrouillés plus grands que le prix,
+ * ou tout est verrouillé et le total ne tombe pas juste).
+ */
+export function splitKeepingLocked(
+  totalCents: number,
+  amounts: number[],
+  locked: boolean[],
+  quantities: number[],
+  weights?: number[],
+): number[] | null {
+  const lockedSum = amounts.reduce((s, a, i) => s + (locked[i] ? Math.max(0, a || 0) : 0), 0);
+  const free = amounts.map((_, i) => i).filter((i) => !locked[i]);
+  if (free.length === 0) return lockedSum === totalCents ? [...amounts] : null;
+  const rest = totalCents - lockedSum;
+  if (rest < 0) return null;
+  let w = free.map((i) => {
+    const x = weights ? weights[i] : amounts[i];
+    return Number.isFinite(x) && x > 0 ? x : 0;
+  });
+  if (w.every((x) => x === 0)) w = free.map(() => 1);
+  const parts = splitByWeights(rest, w, free.map((i) => quantities[i]));
+  const out = [...amounts];
+  free.forEach((i, k) => (out[i] = parts[k]));
+  return out;
 }
 
 /** Composant qui reçoit l'arrondi : le dernier de quantité 1, sinon le dernier. */
@@ -258,7 +293,7 @@ export type BundleMetafield = {
 
 /**
  * Nouveau prix du pack : recalcule les parts saisies.
- * - mode € : au prorata des anciennes parts
+ * - mode € : au prorata des anciennes parts (les montants verrouillés ne bougent pas)
  * - mode % et auto : rien à changer (les % / le prorata s'appliquent au nouveau prix)
  */
 export function rescaleComponents(
@@ -271,6 +306,17 @@ export function rescaleComponents(
     const cents = toCents(c.value);
     return Number.isFinite(cents) && cents > 0 ? cents : 0;
   });
+  // Montants verrouillés gardés, les autres s'ajustent.
+  if (components.some((c) => c.locked)) {
+    const kept = splitKeepingLocked(
+      newPriceCents,
+      weights,
+      components.map((c) => !!c.locked),
+      components.map((c) => c.quantity),
+    );
+    if (kept) return components.map((c, i) => ({ ...c, value: centsToString(kept[i]) }));
+    // Impossible de garder les verrous (prix trop bas) : tout au prorata.
+  }
   const amounts = splitByWeights(
     newPriceCents,
     weights.every((w) => w === 0) ? components.map(() => 1) : weights,

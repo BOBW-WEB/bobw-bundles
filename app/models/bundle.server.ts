@@ -9,6 +9,7 @@ import {
   normalPriceCents,
   rescaleComponents,
   splitByWeights,
+  splitKeepingLocked,
   toCents,
   toNumber,
   type BundleMetafield,
@@ -355,6 +356,7 @@ export async function saveBundle(
     variantsJson: JSON.stringify(c.variants),
     amountCents: allocation.amounts[i],
     percent: data.priceMode === "percent" ? toNumber(c.value) : null,
+    locked: data.priceMode === "eur" && !!c.locked,
   }));
 
   const bundleData = {
@@ -460,6 +462,7 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
         bundle.priceMode === "percent"
           ? String(c.percent ?? "")
           : centsToString(c.amountCents),
+      locked: c.locked,
     })),
   };
 
@@ -731,9 +734,21 @@ export async function syncPriceFromShopify(admin: Admin, shop: string, bundleId:
     bundle.priceMode === "percent"
       ? bundle.components.map((c) => c.percent ?? 0)
       : bundle.components.map((c) => c.amountCents);
-  const amounts = priceChanged
-    ? splitByWeights(shopifyPrice, weights, quantities)
-    : bundle.components.map((c) => c.amountCents);
+  // Mode € : les montants verrouillés ne bougent pas, les autres s'ajustent.
+  const keptLocked =
+    priceChanged && bundle.priceMode === "eur" && bundle.components.some((c) => c.locked)
+      ? splitKeepingLocked(
+          shopifyPrice,
+          bundle.components.map((c) => c.amountCents),
+          bundle.components.map((c) => c.locked),
+          quantities,
+        )
+      : null;
+  const amounts = keptLocked
+    ? keptLocked
+    : priceChanged
+      ? splitByWeights(shopifyPrice, weights, quantities)
+      : bundle.components.map((c) => c.amountCents);
   const newPrice = priceChanged ? shopifyPrice : bundle.priceCents;
 
   await prisma.$transaction([
@@ -996,9 +1011,12 @@ function addComponentToForm(
   if (!a.increasePrice && amount >= oldPrice) {
     return { error: "La part du nouveau produit dépasse le prix du pack." };
   }
+  const quantities = form.components.map((c) => c.quantity);
   const others = a.increasePrice
     ? current.amounts
-    : splitByWeights(oldPrice - amount, current.amounts, form.components.map((c) => c.quantity));
+    : ((form.priceMode === "eur"
+        ? splitKeepingLocked(oldPrice - amount, current.amounts, form.components.map((c) => !!c.locked), quantities)
+        : null) ?? splitByWeights(oldPrice - amount, current.amounts, quantities));
   const amounts = [...others, amount];
 
   const newComponent: ComponentInput = {

@@ -158,6 +158,7 @@ export async function importBundles(admin: Admin, shop: string, rows: CsvRow[], 
         quantity: Math.max(1, Math.floor(Number(row.quantite) || 1)),
         variants: variants.map((v) => ({ id: v.id, title: v.title, price: String(v.price) })),
         value: row.part ?? "",
+        locked: base?.components.find((c) => c.productId === productId)?.locked ?? false,
       };
     });
 
