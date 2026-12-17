@@ -1,5 +1,5 @@
 // Phase 4 : export / import CSV des bundles.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useFetcher } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
@@ -62,14 +62,28 @@ export default function ImportExport() {
     }
   }, [importer.state, importer.data, shopify]);
 
-  const onFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  // Zone de dépôt native Shopify (s-drop-zone) : on écoute son événement "change".
+  const dropRef = useRef<HTMLElementTagNameMap["s-drop-zone"]>(null);
+  const onFileRef = useRef<(file: File) => void>(() => {});
+  useEffect(() => {
+    const el = dropRef.current;
+    if (!el) return;
+    const handler = () => {
+      const file = el.files?.[0];
+      if (file) onFileRef.current(file);
+    };
+    el.addEventListener("change", handler);
+    return () => el.removeEventListener("change", handler);
+  }, []);
+
+  const onFile = async (file: File) => {
     setFileName(file.name);
     const parsed = parseCsv(await file.text());
     setParseError(parsed.error ?? "");
     setRows(parsed.rows);
   };
+
+  onFileRef.current = onFile;
 
   const submit = (intent: "check" | "import") =>
     importer.submit({ intent, rows } as unknown as Record<string, never>, {
@@ -121,25 +135,17 @@ export default function ImportExport() {
             incluses.
           </s-paragraph>
 
-          <label
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 6,
-              padding: 24,
-              border: "2px dashed #C9CCCF",
-              borderRadius: 12,
-              cursor: "pointer",
-              background: "#FAFAFA",
-            }}
-          >
-            <span style={{ fontWeight: 600 }}>{fileName || "Choisir un fichier CSV"}</span>
-            <span style={{ color: "#616161", fontSize: 12 }}>
-              {rows.length ? `${rows.length} ligne(s), ${bundleCount} bundle(s)` : "Clique pour parcourir"}
-            </span>
-            <input type="file" accept=".csv,text/csv" onChange={onFile} style={{ display: "none" }} />
-          </label>
+          <s-drop-zone
+            ref={dropRef}
+            label="Fichier CSV"
+            accept=".csv,text/csv"
+            accessibilityLabel="Déposer un fichier CSV"
+          />
+          {fileName && (
+            <s-text color="subdued">
+              {fileName} : {rows.length} ligne(s), {bundleCount} bundle(s)
+            </s-text>
+          )}
           {parseError && <s-banner tone="critical">{parseError}</s-banner>}
 
           <s-stack direction="inline" gap="base">
@@ -164,31 +170,38 @@ export default function ImportExport() {
 
       {results.length > 0 && (
         <s-section heading={checked ? "Résultat de la vérification" : "Résultat de l’import"}>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            {results.map((r, i) => (
-              <div
-                key={r.key}
-                style={{
-                  display: "flex",
-                  gap: 12,
-                  alignItems: "flex-start",
-                  padding: "8px 0",
-                  borderTop: i === 0 ? "none" : "1px solid #EBEBEB",
-                }}
-              >
-                <s-badge tone={r.ok ? "success" : "critical"}>{r.ok ? "OK" : "Erreur"}</s-badge>
-                <s-badge>{r.action === "create" ? "Création" : "Mise à jour"}</s-badge>
-                <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
-                  <span style={{ fontWeight: 600 }}>{r.title}</span>
-                  {r.errors.map((e) => (
-                    <span key={e} style={{ color: "#C9372C" }}>
-                      {e}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Bundle</s-table-header>
+              <s-table-header listSlot="inline">Résultat</s-table-header>
+              <s-table-header>Action</s-table-header>
+              <s-table-header>Détail</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {results.map((r) => (
+                <s-table-row key={r.key}>
+                  <s-table-cell>{r.title}</s-table-cell>
+                  <s-table-cell>
+                    <s-badge tone={r.ok ? "success" : "critical"}>{r.ok ? "OK" : "Erreur"}</s-badge>
+                  </s-table-cell>
+                  <s-table-cell>{r.action === "create" ? "Création" : "Mise à jour"}</s-table-cell>
+                  <s-table-cell>
+                    {r.errors.length ? (
+                      <s-stack gap="small-300">
+                        {r.errors.map((e) => (
+                          <s-text key={e} tone="critical">
+                            {e}
+                          </s-text>
+                        ))}
+                      </s-stack>
+                    ) : (
+                      "—"
+                    )}
+                  </s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
         </s-section>
       )}
     </s-page>

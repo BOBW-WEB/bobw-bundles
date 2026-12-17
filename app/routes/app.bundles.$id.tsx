@@ -26,7 +26,6 @@ import {
 import { getCatalogFilters } from "../models/catalog.server";
 import { productSearchQuery } from "../lib/catalog";
 import { Check, Field } from "../components/Field";
-import { ShareBar, ShareDot } from "../components/ShareBar";
 
 const EMPTY_FORM: BundleFormData = {
   title: "",
@@ -493,6 +492,20 @@ export default function BundleEditor() {
         </s-banner>
       )}
 
+      {/* ---------- Titre et description (1re carte, comme la fiche produit Shopify) ---------- */}
+      <s-section>
+        <s-stack gap="base">
+          <Field label="Titre" placeholder="Ex. Pack t-shirt + vinyle" value={form.title} onValue={(v) => set("title", v)} />
+          <Field
+            tag="s-text-area"
+            label="Description"
+            rows={4}
+            value={form.descriptionHtml}
+            onValue={(v) => set("descriptionHtml", v)}
+          />
+        </s-stack>
+      </s-section>
+
       {/* ---------- Produits du bundle ---------- */}
       <s-section heading="Produits du bundle">
         <s-stack gap="base">
@@ -588,10 +601,7 @@ export default function BundleEditor() {
                 <s-stack gap="base">
                   <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
                     <s-stack direction="inline" gap="base" alignItems="center">
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <ShareDot index={index} />
-                        <s-thumbnail src={c.imageUrl ?? undefined} alt={c.productTitle} size="small" />
-                      </div>
+                      <s-thumbnail src={c.imageUrl ?? undefined} alt={c.productTitle} size="small" />
                       <s-stack gap="small-300">
                         <s-stack direction="inline" gap="small-200" alignItems="center">
                           <s-text type="strong">{c.productTitle}</s-text>
@@ -705,12 +715,34 @@ export default function BundleEditor() {
         </s-stack>
       </s-section>
 
-      {/* ---------- Répartition du prix ---------- */}
-      <s-section heading="Répartition du prix">
+      {/* ---------- Prix + répartition ---------- */}
+      <s-section heading="Prix">
         <s-stack gap="base">
+          <s-grid gridTemplateColumns="1fr 1fr" gap="base">
+            <Field
+              label="Prix"
+              decimal
+              suffix="€"
+              placeholder="0,00"
+              value={form.price}
+              onValue={changePrice}
+              {...(form.priceMode === "eur" && lockedTotal > 0
+                ? { details: `Montants verrouillés : ${formatEuros(lockedTotal)}. Les autres produits s’ajustent.` }
+                : {})}
+            />
+            <Field
+              label="Prix barré"
+              decimal
+              suffix="€"
+              placeholder="0,00"
+              value={form.compareAtPrice}
+              onValue={(v) => set("compareAtPrice", v)}
+            />
+          </s-grid>
+          <s-divider />
           <Field
             tag="s-select"
-            label="Mode de répartition"
+            label="Répartition du prix entre les produits"
             value={form.priceMode}
             onValue={(v) => set("priceMode", v as PriceMode)}
           >
@@ -721,53 +753,53 @@ export default function BundleEditor() {
 
           {form.components.length > 0 && (
             <>
-              <ShareBar
-                parts={form.components.map((c, i) => ({
-                  label: c.productTitle,
-                  cents: Number.isFinite(allocation.amounts[i]) ? allocation.amounts[i] : 0,
-                }))}
-              />
-              <s-stack direction="inline" gap="base">
-                {form.components.map((c, i) => (
-                  <div key={c.productId} style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <ShareDot index={i} />
-                    <s-text>
-                      {c.productTitle} :{" "}
-                      {Number.isFinite(allocation.amounts[i]) ? formatEuros(allocation.amounts[i]) : "—"}
-                    </s-text>
-                  </div>
-                ))}
-              </s-stack>
+              {/* Récapitulatif : même présentation que le résumé d'une commande Shopify */}
+              <s-table>
+                <s-table-header-row>
+                  <s-table-header listSlot="primary">Produit</s-table-header>
+                  <s-table-header format="numeric">Quantité</s-table-header>
+                  <s-table-header format="currency">Prix unitaire au panier</s-table-header>
+                  <s-table-header format="numeric">Part</s-table-header>
+                  <s-table-header listSlot="secondary" format="currency">Total</s-table-header>
+                </s-table-header-row>
+                <s-table-body>
+                  {form.components.map((c, i) => {
+                    const a = allocation.amounts[i];
+                    const ok = a !== undefined && Number.isFinite(a);
+                    return (
+                      <s-table-row key={c.productId}>
+                        <s-table-cell>{c.productTitle}</s-table-cell>
+                        <s-table-cell>{c.quantity}</s-table-cell>
+                        <s-table-cell>{ok ? formatEuros(a / c.quantity) : "—"}</s-table-cell>
+                        <s-table-cell>
+                          {ok && priceCents > 0 ? `${Math.round((a / priceCents) * 1000) / 10} %` : "—"}
+                        </s-table-cell>
+                        <s-table-cell>{ok ? formatEuros(a) : "—"}</s-table-cell>
+                      </s-table-row>
+                    );
+                  })}
+                </s-table-body>
+              </s-table>
 
-              <s-grid gridTemplateColumns="repeat(4, 1fr)" gap="base">
-                <SummaryTile label="Prix du pack" value={formatEuros(priceCents)} />
-                <SummaryTile
+              <s-stack gap="small-200">
+                <SummaryLine label="Prix du pack" value={formatEuros(priceCents)} strong />
+                <SummaryLine
                   label="Réparti"
                   value={formatEuros(allocation.amounts.reduce((sum, a) => sum + (Number.isFinite(a) ? a : 0), 0))}
                 />
-                <SummaryTile
+                <SummaryLine
                   label="Reste à répartir"
                   value={form.priceMode === "auto" ? "0,00 €" : remainingLabel}
-                  tone={allocation.ok ? "success" : "critical"}
+                  tone={allocation.ok ? undefined : "critical"}
                 />
-                <SummaryTile
-                  label="Économie client"
-                  value={
-                    normalCents > priceCents && priceCents > 0
-                      ? `${formatEuros(normalCents - priceCents)} (−${Math.round(((normalCents - priceCents) / normalCents) * 100)} %)`
-                      : "—"
-                  }
-                  details={normalCents > 0 ? `Prix normal ${formatEuros(normalCents)}` : undefined}
-                />
-              </s-grid>
+                {normalCents > priceCents && priceCents > 0 && (
+                  <SummaryLine
+                    label={`Économie client (prix normal ${formatEuros(normalCents)})`}
+                    value={`${formatEuros(normalCents - priceCents)} (−${Math.round(((normalCents - priceCents) / normalCents) * 100)} %)`}
+                  />
+                )}
+              </s-stack>
 
-              {stock && (
-                <s-text color="subdued">
-                  {stock.min === null
-                    ? "Stock : illimité (produits sans suivi de stock)."
-                    : `Stock disponible : ${stock.max !== null && stock.max !== stock.min ? `${stock.min} à ${stock.max} packs selon la variante` : `${stock.min} pack${stock.min > 1 ? "s" : ""}`}${stock.outOfStock ? ` · ${stock.outOfStock} variante(s) en rupture` : ""} (calculé sur le produit le moins disponible).`}
-                </s-text>
-              )}
 
               <s-stack direction="inline" gap="base" alignItems="center">
                 <s-badge tone={allocation.ok ? "success" : "critical"} icon={allocation.ok ? "check" : "alert-triangle"}>
@@ -788,94 +820,87 @@ export default function BundleEditor() {
         </s-stack>
       </s-section>
 
-      {/* ---------- Produit pack ---------- */}
-      <s-section slot="aside" heading="Produit pack">
+      {/* ---------- Stock ---------- */}
+      <s-section heading="Stock">
         <s-stack gap="base">
-          <Field label="Titre" value={form.title} onValue={(v) => set("title", v)} />
           <Field
-            tag="s-text-area"
-            label="Description"
-            rows={4}
-            value={form.descriptionHtml}
-            onValue={(v) => set("descriptionHtml", v)}
-          />
-          <Field tag="s-select" label="Statut" value={form.status} onValue={(v) => set("status", v as BundleFormData["status"])}>
-            <s-option value="DRAFT">Brouillon</s-option>
-            <s-option value="ACTIVE">Actif</s-option>
-            <s-option value="ARCHIVED">Archivé</s-option>
-          </Field>
-          <Field
-            label="Prix du pack"
-            decimal
-            suffix="€"
-            placeholder="0,00"
-            value={form.price}
-            onValue={changePrice}
-            {...(form.priceMode === "eur" && lockedTotal > 0
-              ? { details: `Montants verrouillés : ${formatEuros(lockedTotal)}. Les autres produits s’ajustent quand tu changes le prix.` }
-              : {})}
-          />
-          <Field
-            label="Prix barré (optionnel)"
-            decimal
-            suffix="€"
-            placeholder="0,00"
-            value={form.compareAtPrice}
-            onValue={(v) => set("compareAtPrice", v)}
-          />
-          <Field
-            label="SKU (optionnel)"
+            label="SKU"
             details="Avec plusieurs variantes : SKU-1, SKU-2…"
             value={form.sku}
             onValue={(v) => set("sku", v)}
           />
+          {stock && (
+            <s-text color="subdued">
+              {stock.min === null
+                ? "Non suivi : les produits du pack n’ont pas de suivi de stock."
+                : `${stock.max !== null && stock.max !== stock.min ? `${stock.min} à ${stock.max}` : stock.min} en stock${stock.outOfStock ? ` · ${stock.outOfStock} variante(s) en rupture` : ""}. Calculé sur le produit le moins disponible.`}
+            </s-text>
+          )}
+        </s-stack>
+      </s-section>
+
+      {/* ---------- Colonne de droite, comme la fiche produit Shopify ---------- */}
+      <s-section slot="aside" heading="Statut">
+        <Field
+          tag="s-select"
+          label="Statut"
+          labelAccessibilityVisibility="exclusive"
+          value={form.status}
+          onValue={(v) => set("status", v as BundleFormData["status"])}
+        >
+          <s-option value="ACTIVE">Actif</s-option>
+          <s-option value="DRAFT">Brouillon</s-option>
+          <s-option value="ARCHIVED">Archivé</s-option>
+        </Field>
+      </s-section>
+
+      <s-section slot="aside" heading="Organisation du produit">
+        <s-stack gap="base">
           <Field
             label="Tags"
             details="Séparés par des virgules"
             value={form.tags}
             onValue={(v) => set("tags", v)}
           />
-          <Check
-            label="Ajouter automatiquement les nouvelles variantes (ex. nouvelle taille)"
-            labelAccessibilityVisibility="visible"
-            checked={form.includeNewVariants ?? true}
-            onChecked={(on) => set("includeNewVariants", on)}
-          />
           {productId && (
-            <s-link
-              href={`shopify://admin/products/${productId.split("/").pop()}`}
-              target="_blank"
-            >
-              Images, SEO, collections : modifier dans Shopify
+            <s-link href={`shopify://admin/products/${productId.split("/").pop()}`} target="_blank">
+              Images, SEO et collections : modifier dans Shopify
             </s-link>
           )}
         </s-stack>
+      </s-section>
+
+      <s-section slot="aside" heading="Synchronisation">
+        <Check
+          label="Ajouter automatiquement les nouvelles variantes (ex. nouvelle taille)"
+          labelAccessibilityVisibility="visible"
+          checked={form.includeNewVariants ?? true}
+          onChecked={(on) => set("includeNewVariants", on)}
+        />
       </s-section>
     </s-page>
   );
 }
 
-function SummaryTile({
+/** Ligne « libellé … montant », comme le résumé de paiement d'une commande Shopify. */
+function SummaryLine({
   label,
   value,
-  details,
+  strong,
   tone,
 }: {
   label: string;
   value: string;
-  details?: string;
-  tone?: "success" | "critical";
+  strong?: boolean;
+  tone?: "critical";
 }) {
   return (
-    <s-box padding="base" background="subdued" borderRadius="base">
-      <s-stack gap="small-300">
-        <s-text color="subdued">{label}</s-text>
-        <s-text type="strong" {...(tone ? { tone } : {})}>
-          {value}
-        </s-text>
-        {details && <s-text color="subdued">{details}</s-text>}
-      </s-stack>
-    </s-box>
+    <s-stack direction="inline" justifyContent="space-between" gap="base">
+      <s-text {...(strong ? { type: "strong" } : {})}>{label}</s-text>
+      <s-text {...(strong ? { type: "strong" } : {})} {...(tone ? { tone } : {})}>
+        {value}
+      </s-text>
+    </s-stack>
   );
 }
 

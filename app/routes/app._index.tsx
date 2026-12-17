@@ -22,7 +22,6 @@ import {
 import { getCatalogFilters } from "../models/catalog.server";
 import { Check, Field, sanitizeDecimal } from "../components/Field";
 import { formatEuros, toCents } from "../lib/bundle-pricing";
-import { ShareDot } from "../components/ShareBar";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -93,12 +92,6 @@ const STATUS_LABEL: Record<string, { label: string; tone: "success" | "neutral" 
   DRAFT: { label: "Brouillon", tone: "neutral" },
   ARCHIVED: { label: "Archivé", tone: "warning" },
   UNLISTED: { label: "Non listé", tone: "neutral" },
-};
-
-const MODE_LABEL: Record<string, string> = {
-  eur: "Manuel €",
-  percent: "Manuel %",
-  auto: "Auto",
 };
 
 type BulkKind =
@@ -355,21 +348,51 @@ export default function BundleList() {
     }
   }, [fetcher.state, fetcher.data, shopify]);
 
+  const attention = bundles.filter((b) => b.productMissing || b.alert || b.stock?.outOfStock).length;
+
   const fmtDate = (iso: string) =>
     new Date(iso).toLocaleString("fr-FR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
   return (
     <s-page heading="Bundles">
-      <s-button slot="primary-action" variant="primary" href="/app/bundles/new">
-        Créer un bundle
-      </s-button>
+      {quickMode ? (
+        <>
+          <s-button
+            slot="primary-action"
+            variant="primary"
+            onClick={saveQuick}
+            {...(changedItems.length === 0 || isBusy ? { disabled: true } : {})}
+            {...(isBusy ? { loading: true } : {})}
+          >
+            Enregistrer ({changedItems.length})
+          </s-button>
+          <s-button
+            slot="secondary-actions"
+            onClick={() => {
+              setDrafts({});
+              setQuickMode(false);
+            }}
+          >
+            Quitter l’édition rapide
+          </s-button>
+        </>
+      ) : (
+        <>
+          <s-button slot="primary-action" variant="primary" href="/app/bundles/new">
+            Créer un bundle
+          </s-button>
+          {bundles.length > 0 && (
+            <s-button slot="secondary-actions" icon="edit" onClick={() => setQuickMode(true)}>
+              Édition rapide
+            </s-button>
+          )}
+        </>
+      )}
 
-      {!cartTransform.active && !hideCartWarning && (
+      {!cartTransform.active && !hideCartWarning && attention === 0 && (
         <s-box paddingBlockEnd="base">
-          <s-banner tone="warning" dismissible onDismiss={() => setHideCartWarning(true)}>
-            Le prix par produit au panier n’est pas encore actif sur cette boutique (il faut Shopify
-            Plus pour une app personnalisée, ou la distribution publique). Les bundles s’enregistrent
-            normalement.
+          <s-banner tone="info" dismissible onDismiss={() => setHideCartWarning(true)}>
+            Prix par produit au panier : bientôt actif (il faut l’app publique ou Shopify Plus).
           </s-banner>
         </s-box>
       )}
@@ -403,28 +426,25 @@ export default function BundleList() {
         </s-section>
       ) : (
         <>
-          {/* ---------- Chiffres clés ---------- */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 16 }}>
-            <StatTile label="Bundles" value={bundles.length} />
-            <StatTile label="Actifs" value={bundles.filter((b) => b.status === "ACTIVE").length} tone="success" />
-            <StatTile
-              label="Brouillons / archivés"
-              value={bundles.filter((b) => b.status === "DRAFT" || b.status === "ARCHIVED").length}
-            />
-            <StatTile
-              label="À vérifier"
-              value={bundles.filter((b) => b.productMissing || b.alert || b.stock?.outOfStock).length}
-              tone={bundles.some((b) => b.productMissing || b.alert) ? "critical" : undefined}
-            />
-          </div>
+          {/* Bundles à vérifier : bannière native, comme dans l'admin Shopify */}
+          {attention > 0 && (
+            <s-box paddingBlockEnd="base">
+              <s-banner tone="warning" heading={`${attention} bundle${attention > 1 ? "s demandent" : " demande"} ton attention`}>
+                <s-paragraph>
+                  Produit supprimé ou archivé, ou variante en rupture. Ouvre la page Synchronisation
+                  pour le détail.
+                </s-paragraph>
+                <s-button slot="secondary-actions" href="/app/sync">
+                  Voir la synchronisation
+                </s-button>
+              </s-banner>
+            </s-box>
+          )}
 
           {/* ---------- Barre d'actions groupées ---------- */}
           {selected.length > 0 && (
-            <s-section>
+            <s-section heading={`Modifier ${selected.length} bundle${selected.length > 1 ? "s" : ""} sélectionné${selected.length > 1 ? "s" : ""}`}>
               <s-stack direction="inline" gap="base" alignItems="end">
-                <s-text type="strong">
-                  {selected.length} sélectionné{selected.length > 1 ? "s" : ""}
-                </s-text>
                 <Field
                   tag="s-select"
                   label="Action groupée"
@@ -545,11 +565,12 @@ export default function BundleList() {
 
           <s-section padding="none">
             <s-table>
-              <s-grid slot="filters" gridTemplateColumns="2fr 1fr 1fr 1fr auto" gap="small-200" alignItems="center">
+              <s-grid slot="filters" gridTemplateColumns="2fr 1fr 1fr 1fr" gap="small-200" alignItems="center">
                 <Field
+                  tag="s-search-field"
                   label="Rechercher"
                   labelAccessibilityVisibility="exclusive"
-                  placeholder="Rechercher un bundle ou un produit contenu"
+                  placeholder="Rechercher"
                   value={search}
                   onValue={(v) => setParam("q", v, "")}
                 />
@@ -560,7 +581,7 @@ export default function BundleList() {
                   value={status}
                   onValue={(v) => setParam("status", v, "all")}
                 >
-                  <s-option value="all">Tous les statuts</s-option>
+                  <s-option value="all">Statut : tous</s-option>
                   <s-option value="ACTIVE">Actif</s-option>
                   <s-option value="DRAFT">Brouillon</s-option>
                   <s-option value="ARCHIVED">Archivé</s-option>
@@ -571,9 +592,8 @@ export default function BundleList() {
                   labelAccessibilityVisibility="exclusive"
                   value={collection}
                   onValue={(v) => setParam("col", v, "")}
-                  {...(collectionLoading ? { details: "Chargement…" } : {})}
                 >
-                  <s-option value="">Toutes les collections</s-option>
+                  <s-option value="">{collectionLoading ? "Chargement…" : "Collection : toutes"}</s-option>
                   {collections.map((col) => (
                     <s-option key={col.id} value={col.id}>
                       {col.title}
@@ -582,40 +602,16 @@ export default function BundleList() {
                 </Field>
                 <Field
                   tag="s-select"
-                  label="Tri"
+                  label="Trier"
                   labelAccessibilityVisibility="exclusive"
                   value={sort}
                   onValue={(v) => setParam("sort", v, "recent")}
                 >
-                  <s-option value="recent">Modifiés récemment</s-option>
-                  <s-option value="title">Nom (A → Z)</s-option>
-                  <s-option value="price-asc">Prix croissant</s-option>
-                  <s-option value="price-desc">Prix décroissant</s-option>
+                  <s-option value="recent">Tri : récents</s-option>
+                  <s-option value="title">Tri : nom</s-option>
+                  <s-option value="price-asc">Tri : prix ↑</s-option>
+                  <s-option value="price-desc">Tri : prix ↓</s-option>
                 </Field>
-                {quickMode ? (
-                  <s-stack direction="inline" gap="small-200">
-                    <s-button
-                      variant="primary"
-                      onClick={saveQuick}
-                      {...(changedItems.length === 0 || isBusy ? { disabled: true } : {})}
-                      {...(isBusy ? { loading: true } : {})}
-                    >
-                      Enregistrer ({changedItems.length})
-                    </s-button>
-                    <s-button
-                      onClick={() => {
-                        setDrafts({});
-                        setQuickMode(false);
-                      }}
-                    >
-                      Fermer
-                    </s-button>
-                  </s-stack>
-                ) : (
-                  <s-button icon="edit" onClick={() => setQuickMode(true)}>
-                    Édition rapide
-                  </s-button>
-                )}
               </s-grid>
               <s-table-header-row>
                 <s-table-header>
@@ -626,16 +622,16 @@ export default function BundleList() {
                   />
                 </s-table-header>
                 <s-table-header listSlot="primary">Bundle</s-table-header>
-                <s-table-header>Composition</s-table-header>
-                <s-table-header format="currency">Prix</s-table-header>
-                <s-table-header listSlot="secondary">Statut</s-table-header>
+                <s-table-header listSlot="inline">Statut</s-table-header>
+                <s-table-header>Stock</s-table-header>
+                <s-table-header>Produits</s-table-header>
+                <s-table-header listSlot="secondary" format="currency">Prix</s-table-header>
               </s-table-header-row>
               <s-table-body>
                 {filtered.map((b) => {
                   const st = STATUS_LABEL[b.status] ?? { label: b.status, tone: "critical" as const };
                   const d = draftOf(b);
                   const saving = b.normalCents > b.priceCents ? b.normalCents - b.priceCents : 0;
-                  const shown = b.components.slice(0, 3);
                   return (
                     <s-table-row key={b.id}>
                       <s-table-cell>
@@ -646,7 +642,7 @@ export default function BundleList() {
                         />
                       </s-table-cell>
 
-                      {/* Bundle : image + nom + infos */}
+                      {/* Bundle : image + nom, comme la liste des produits Shopify */}
                       <s-table-cell>
                         {quickMode ? (
                           <Field
@@ -656,84 +652,10 @@ export default function BundleList() {
                             onValue={(v) => setDraft(b, { title: v })}
                           />
                         ) : (
-                          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 220 }}>
-                            <s-thumbnail src={b.imageUrl ?? undefined} alt={b.title} size="small" />
-                            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                              <s-link href={`/app/bundles/${b.id}`}>
-                                <span style={{ fontWeight: 600 }}>{b.title}</span>
-                              </s-link>
-                              <span style={{ color: "#616161", fontSize: 12 }}>
-                                {b.components.length} produit{b.components.length > 1 ? "s" : ""} ·{" "}
-                                {b.variantCount} variante{b.variantCount > 1 ? "s" : ""} · Répartition{" "}
-                                {MODE_LABEL[b.priceMode]?.toLowerCase() ?? b.priceMode}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                      </s-table-cell>
-
-                      {/* Composition : une ligne par produit */}
-                      <s-table-cell>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 260 }}>
-                          {shown.map((c, i) => (
-                            <div key={c.productId} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <ShareDot index={i} />
-                              <s-thumbnail src={c.imageUrl ?? undefined} alt={c.title} size="small-200" />
-                              <span
-                                style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                  maxWidth: 260,
-                                }}
-                                title={c.title}
-                              >
-                                {c.quantity > 1 && <strong>{c.quantity} × </strong>}
-                                {c.title}
-                              </span>
-                              <span style={{ color: "#616161", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                                {formatEuros(c.amountCents)}
-                              </span>
-                            </div>
-                          ))}
-                          {b.components.length > 3 && (
-                            <span style={{ color: "#616161", fontSize: 12 }}>
-                              + {b.components.length - 3} autre{b.components.length - 3 > 1 ? "s" : ""} produit
-                              {b.components.length - 3 > 1 ? "s" : ""}
-                            </span>
-                          )}
-                        </div>
-                      </s-table-cell>
-
-                      {/* Prix + économie */}
-                      <s-table-cell>
-                        {quickMode ? (
-                          <Field
-                            decimal
-                            label="Prix"
-                            labelAccessibilityVisibility="exclusive"
-                            suffix="€"
-                            value={d.price}
-                            onValue={(v) => setDraft(b, { price: sanitizeDecimal(v) })}
-                          />
-                        ) : (
-                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-                            <span style={{ fontWeight: 600, fontSize: 14, whiteSpace: "nowrap" }}>
-                              {formatEuros(b.priceCents)}
-                            </span>
-                            {saving > 0 && (
-                              <>
-                                <span style={{ color: "#616161", fontSize: 12, whiteSpace: "nowrap" }}>
-                                  au lieu de <s>{formatEuros(b.normalCents)}</s>
-                                </span>
-                                <s-badge tone="success">
-                                  −{Math.round((saving / b.normalCents) * 100)} % pour le client
-                                </s-badge>
-                              </>
-                            )}
-                          </div>
+                          <s-grid gridTemplateColumns="auto 1fr" gap="small" alignItems="center">
+                            <s-thumbnail src={b.imageUrl ?? undefined} alt={b.title} size="small-200" />
+                            <s-link href={`/app/bundles/${b.id}`}>{b.title}</s-link>
+                          </s-grid>
                         )}
                       </s-table-cell>
 
@@ -753,17 +675,43 @@ export default function BundleList() {
                             <s-option value="ARCHIVED">Archivé</s-option>
                           </Field>
                         ) : (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                          <s-stack direction="inline" gap="small-200">
                             <s-badge tone={st.tone}>{st.label}</s-badge>
                             {b.alert && (
-                              <span title={b.alert}>
-                                <s-badge tone="critical" icon="alert-triangle">
-                                  À vérifier
-                                </s-badge>
-                              </span>
+                              <s-badge tone="critical" icon="alert-triangle">
+                                À vérifier
+                              </s-badge>
                             )}
-                            <StockLabel stock={b.stock} />
-                          </div>
+                          </s-stack>
+                        )}
+                      </s-table-cell>
+
+                      <s-table-cell>
+                        <StockLabel stock={b.stock} variants={b.variantCount} />
+                      </s-table-cell>
+
+                      {/* Produits du pack, en texte comme dans l'admin */}
+                      <s-table-cell>
+                        {b.components.length} produit{b.components.length > 1 ? "s" : ""}
+                      </s-table-cell>
+
+                      <s-table-cell>
+                        {quickMode ? (
+                          <Field
+                            decimal
+                            label="Prix"
+                            labelAccessibilityVisibility="exclusive"
+                            suffix="€"
+                            value={d.price}
+                            onValue={(v) => setDraft(b, { price: sanitizeDecimal(v) })}
+                          />
+                        ) : (
+                          <s-stack gap="small-300">
+                            <s-text>{formatEuros(b.priceCents)}</s-text>
+                            {saving > 0 && (
+                              <s-text color="subdued">−{Math.round((saving / b.normalCents) * 100)} %</s-text>
+                            )}
+                          </s-stack>
                         )}
                       </s-table-cell>
                     </s-table-row>
@@ -772,52 +720,51 @@ export default function BundleList() {
               </s-table-body>
             </s-table>
             {filtered.length === 0 && (
-              <s-box padding="base">
-                <s-text color="subdued">Aucun bundle ne correspond à la recherche.</s-text>
+              <s-box padding="large">
+                <s-stack gap="small-200" alignItems="center">
+                  <s-text type="strong">Aucun bundle trouvé</s-text>
+                  <s-text color="subdued">Essaie de changer les filtres ou la recherche.</s-text>
+                </s-stack>
               </s-box>
             )}
           </s-section>
 
           {/* ---------- Historique ---------- */}
           {history.length > 0 && (
-            <s-section>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: 8,
-                }}
-              >
-                <s-heading>Historique</s-heading>
+            <s-section heading="Historique">
+              <s-stack gap="base">
                 {lastAction && (
-                  <s-button icon="undo" onClick={undo} {...(isBusy ? { disabled: true } : {})}>
-                    Annuler la dernière action
-                  </s-button>
+                  <s-stack direction="inline" justifyContent="space-between" alignItems="center">
+                    <s-text color="subdued">Dernière action : {lastAction.label}</s-text>
+                    <s-button icon="undo" onClick={undo} {...(isBusy ? { disabled: true } : {})}>
+                      Annuler la dernière action
+                    </s-button>
+                  </s-stack>
                 )}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column" }}>
-                {history.map((h, i) => (
-                  <div
-                    key={h.groupId}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 12,
-                      padding: "8px 0",
-                      borderTop: i === 0 ? "none" : "1px solid #EBEBEB",
-                      opacity: h.undone ? 0.55 : 1,
-                    }}
-                  >
-                    <span style={{ color: "#616161", fontSize: 12, width: 110, flexShrink: 0 }}>
-                      {fmtDate(h.createdAt)}
-                    </span>
-                    <span style={{ flex: 1 }}>{h.label}</span>
-                    {h.count > 1 && <s-badge>{h.count} bundles</s-badge>}
-                    {h.undone && <s-badge tone="neutral">Annulé</s-badge>}
-                  </div>
-                ))}
-              </div>
+                <s-table>
+                  <s-table-header-row>
+                    <s-table-header listSlot="secondary">Date</s-table-header>
+                    <s-table-header listSlot="primary">Modification</s-table-header>
+                    <s-table-header>Bundles</s-table-header>
+                  </s-table-header-row>
+                  <s-table-body>
+                    {history.map((h) => (
+                      <s-table-row key={h.groupId}>
+                        <s-table-cell>
+                          <s-text color="subdued">{fmtDate(h.createdAt)}</s-text>
+                        </s-table-cell>
+                        <s-table-cell>
+                          <s-stack direction="inline" gap="small-200" alignItems="center">
+                            <s-text {...(h.undone ? { color: "subdued" } : {})}>{h.label}</s-text>
+                            {h.undone && <s-badge>Annulé</s-badge>}
+                          </s-stack>
+                        </s-table-cell>
+                        <s-table-cell>{h.count}</s-table-cell>
+                      </s-table-row>
+                    ))}
+                  </s-table-body>
+                </s-table>
+              </s-stack>
             </s-section>
           )}
         </>
@@ -826,52 +773,30 @@ export default function BundleList() {
   );
 }
 
+/** Stock comme dans la liste des produits Shopify : « 12 en stock pour 3 variantes ». */
 function StockLabel({
   stock,
+  variants,
 }: {
   stock: { min: number | null; max: number | null; outOfStock: number; variants: number } | null;
+  variants: number;
 }) {
-  if (!stock) return null;
-  const grey = { color: "#616161", fontSize: 12, whiteSpace: "nowrap" as const };
-  if (stock.min === null) return <span style={grey}>Stock illimité</span>;
-  if (stock.outOfStock === stock.variants) return <span style={{ ...grey, color: "#C9372C" }}>Rupture</span>;
-  const range =
-    stock.max !== null && stock.max !== stock.min ? `${stock.min}–${stock.max}` : `${stock.min}`;
+  if (!stock) return <s-text color="subdued">—</s-text>;
+  if (stock.min === null) return <s-text color="subdued">Non suivi</s-text>;
+  const suffix = variants > 1 ? ` pour ${variants} variantes` : "";
+  if (stock.outOfStock === stock.variants) return <s-text tone="critical">0 en stock{suffix}</s-text>;
+  const range = stock.max !== null && stock.max !== stock.min ? `${stock.min} à ${stock.max}` : `${stock.min}`;
   return (
-    <span style={grey}>
-      Stock : {range}
+    <s-stack gap="small-300">
+      <s-text>
+        {range} en stock{suffix}
+      </s-text>
       {stock.outOfStock > 0 && (
-        <span style={{ color: "#C9372C" }}>
-          {" "}
-          · {stock.outOfStock} variante{stock.outOfStock > 1 ? "s" : ""} en rupture
-        </span>
+        <s-text tone="critical">
+          {stock.outOfStock} variante{stock.outOfStock > 1 ? "s" : ""} en rupture
+        </s-text>
       )}
-    </span>
-  );
-}
-
-function StatTile({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number;
-  tone?: "success" | "critical";
-}) {
-  const color = tone === "success" ? "#29845A" : tone === "critical" ? "#C9372C" : "#303030";
-  return (
-    <div
-      style={{
-        background: "#FFFFFF",
-        borderRadius: 12,
-        padding: "14px 16px",
-        boxShadow: "0 1px 0 rgba(26,26,26,0.07), inset 0 0 0 1px rgba(26,26,26,0.08)",
-      }}
-    >
-      <div style={{ color: "#616161", fontSize: 12, marginBottom: 4 }}>{label}</div>
-      <div style={{ color, fontSize: 24, fontWeight: 650, lineHeight: "28px" }}>{value}</div>
-    </div>
+    </s-stack>
   );
 }
 

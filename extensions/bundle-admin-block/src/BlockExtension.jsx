@@ -97,87 +97,44 @@ function Extension() {
       .catch((error) => setState({ loading: false, error: String(error) }));
   }, [productId]);
 
-  if (state.loading) {
-    return (
-      <s-admin-block heading="BOBW Bundle">
-        <s-spinner />
-      </s-admin-block>
-    );
-  }
-
-  if (state.error) {
-    return (
-      <s-admin-block heading="BOBW Bundle">
-        <s-banner tone="critical">Impossible de lire le bundle : {state.error}</s-banner>
-      </s-admin-block>
-    );
-  }
-
-  if (!state.bundle) {
-    return (
-      <s-admin-block heading="BOBW Bundle">
-        <s-text color="subdued">Ce produit n’est pas un bundle BOBW.</s-text>
-      </s-admin-block>
-    );
+  // Pas un bundle (ou chargement) : on renvoie null, Shopify replie le bloc (aucun message).
+  if (state.loading || !state.bundle) {
+    if (state.error) {
+      return (
+        <s-admin-block heading="BOBW Bundle">
+          <s-text tone="critical">Impossible de lire le bundle.</s-text>
+        </s-admin-block>
+      );
+    }
+    return null;
   }
 
   const { bundle } = state;
   const numericId = productId.split("/").pop();
   const saving = bundle.normal > bundle.price ? bundle.normal - bundle.price : 0;
 
+  // Version compacte : une ligne par produit + une ligne de résumé.
   return (
     <s-admin-block heading="BOBW Bundle">
-      <s-stack direction="block" gap="base">
-        <s-stack direction="inline" gap="base" alignItems="center">
-          <s-badge tone="info">
-            {bundle.components.length} produit{bundle.components.length > 1 ? "s" : ""}
-          </s-badge>
-          <s-badge>
-            {bundle.variantCount} variante{bundle.variantCount > 1 ? "s" : ""}
-          </s-badge>
-          {saving > 0 && (
-            <s-badge tone="success">
-              Économie {euros(saving)} (−{Math.round((saving / bundle.normal) * 100)} %)
-            </s-badge>
-          )}
-        </s-stack>
-
+      <s-stack direction="block" gap="small-200">
         {bundle.components.map((c, i) => (
-          <s-box key={i} padding="small" border="base" borderRadius="base">
-            <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
-              <s-stack direction="inline" gap="base" alignItems="center">
-                <s-thumbnail src={c.image} alt={c.title} size="small" />
-                <s-stack direction="block" gap="small-300">
-                  <s-text type="strong">
-                    {c.qty} × {c.title}
-                    {c.missing ? " ⚠️" : ""}
-                  </s-text>
-                  <s-text color="subdued">
-                    {c.variants.length ? c.variants.join(", ") : "Variante unique"}
-                  </s-text>
-                </s-stack>
-              </s-stack>
-              <s-stack direction="block" gap="small-300" alignItems="end">
-                <s-text type="strong">{euros(c.amount)}</s-text>
-                <s-text color="subdued">
-                  {c.qty > 1 ? `${euros(c.amount / c.qty)} / unité · ` : ""}
-                  {c.share} %
-                </s-text>
-              </s-stack>
-            </s-stack>
-          </s-box>
+          <s-stack key={i} direction="inline" justifyContent="space-between" gap="base">
+            <s-text>
+              {c.qty > 1 ? `${c.qty} × ` : ""}
+              {c.title}
+              {c.missing ? " (supprimé)" : ""}
+            </s-text>
+            <s-text color="subdued">{euros(c.amount)}</s-text>
+          </s-stack>
         ))}
-
         <s-divider />
-        <s-stack direction="inline" justifyContent="space-between" alignItems="center">
-          <s-text type="strong">Prix du pack : {euros(bundle.price)}</s-text>
-          {bundle.normal > 0 && (
-            <s-text color="subdued">Prix normal : {euros(bundle.normal)}</s-text>
-          )}
+        <s-stack direction="inline" justifyContent="space-between" gap="base">
+          <s-text type="strong">
+            Pack{saving > 0 ? ` (−${Math.round((saving / bundle.normal) * 100)} %)` : ""}
+          </s-text>
+          <s-text type="strong">{euros(bundle.price)}</s-text>
         </s-stack>
-        <s-button href={`app:/app/bundles/product/${numericId}`}>
-          Modifier dans BOBW Bundles
-        </s-button>
+        <s-link href={`app:/app/bundles/product/${numericId}`}>Modifier le bundle</s-link>
       </s-stack>
     </s-admin-block>
   );

@@ -3,7 +3,13 @@
 // donc directement l'événement "input"/"change" sur l'élément.
 import { createElement, useEffect, useRef } from "react";
 
-type FieldTag = "s-text-field" | "s-text-area" | "s-number-field" | "s-money-field" | "s-select";
+type FieldTag =
+  | "s-text-field"
+  | "s-text-area"
+  | "s-number-field"
+  | "s-money-field"
+  | "s-search-field"
+  | "s-select";
 
 type FieldProps = {
   tag?: FieldTag;

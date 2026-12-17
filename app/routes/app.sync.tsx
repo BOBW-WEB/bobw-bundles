@@ -74,37 +74,39 @@ export default function SyncPage() {
 
       {alerts.length > 0 && (
         <s-section heading={`À traiter (${alerts.length})`}>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            {alerts.map((a, i) => (
-              <div
-                key={a.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "10px 0",
-                  borderTop: i === 0 ? "none" : "1px solid #EBEBEB",
-                }}
-              >
-                <s-badge tone={KIND[a.kind]?.tone ?? "warning"}>{KIND[a.kind]?.label ?? a.kind}</s-badge>
-                <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
-                  {a.bundleId ? (
-                    <s-link href={`/app/bundles/${a.bundleId}`}>
-                      <span style={{ fontWeight: 600 }}>{a.bundleTitle}</span>
-                    </s-link>
-                  ) : null}
-                  <span>{a.message}</span>
-                  <span style={{ color: "#616161", fontSize: 12 }}>{fmt(a.createdAt)}</span>
-                </div>
-                <s-button
-                  variant="tertiary"
-                  onClick={() => fetcher.submit({ intent: "resolve", id: String(a.id) }, { method: "POST" })}
-                >
-                  Marquer comme traité
-                </s-button>
-              </div>
-            ))}
-          </div>
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Bundle</s-table-header>
+              <s-table-header listSlot="inline">Type</s-table-header>
+              <s-table-header>Détail</s-table-header>
+              <s-table-header listSlot="secondary">Date</s-table-header>
+              <s-table-header>Action</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {alerts.map((a) => (
+                <s-table-row key={a.id}>
+                  <s-table-cell>
+                    {a.bundleId ? <s-link href={`/app/bundles/${a.bundleId}`}>{a.bundleTitle}</s-link> : "—"}
+                  </s-table-cell>
+                  <s-table-cell>
+                    <s-badge tone={KIND[a.kind]?.tone ?? "warning"}>{KIND[a.kind]?.label ?? a.kind}</s-badge>
+                  </s-table-cell>
+                  <s-table-cell>{a.message}</s-table-cell>
+                  <s-table-cell>
+                    <s-text color="subdued">{fmt(a.createdAt)}</s-text>
+                  </s-table-cell>
+                  <s-table-cell>
+                    <s-button
+                      variant="tertiary"
+                      onClick={() => fetcher.submit({ intent: "resolve", id: String(a.id) }, { method: "POST" })}
+                    >
+                      Marquer comme traité
+                    </s-button>
+                  </s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
         </s-section>
       )}
 
@@ -112,29 +114,28 @@ export default function SyncPage() {
         {logs.length === 0 ? (
           <s-text color="subdued">Rien pour l’instant.</s-text>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            {logs.map((l, i) => (
-              <div
-                key={l.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 12,
-                  padding: "8px 0",
-                  borderTop: i === 0 ? "none" : "1px solid #EBEBEB",
-                }}
-              >
-                <span style={{ color: "#616161", fontSize: 12, width: 110, flexShrink: 0 }}>
-                  {fmt(l.createdAt)}
-                </span>
-                <s-badge tone={KIND[l.kind]?.tone ?? "neutral"}>{KIND[l.kind]?.label ?? l.kind}</s-badge>
-                <span style={{ flex: 1 }}>
-                  {l.bundleTitle ? <strong>{l.bundleTitle} : </strong> : null}
-                  {l.message}
-                </span>
-              </div>
-            ))}
-          </div>
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="secondary">Date</s-table-header>
+              <s-table-header listSlot="inline">Type</s-table-header>
+              <s-table-header listSlot="primary">Bundle</s-table-header>
+              <s-table-header>Détail</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {logs.map((l) => (
+                <s-table-row key={l.id}>
+                  <s-table-cell>
+                    <s-text color="subdued">{fmt(l.createdAt)}</s-text>
+                  </s-table-cell>
+                  <s-table-cell>
+                    <s-badge tone={KIND[l.kind]?.tone ?? "neutral"}>{KIND[l.kind]?.label ?? l.kind}</s-badge>
+                  </s-table-cell>
+                  <s-table-cell>{l.bundleTitle ?? "—"}</s-table-cell>
+                  <s-table-cell>{l.message}</s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
         )}
       </s-section>
     </s-page>
