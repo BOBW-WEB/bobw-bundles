@@ -20,6 +20,7 @@ export default function App() {
       <s-app-nav>
         <s-link href="/app">Bundles</s-link>
         <s-link href="/app/bundles/new">Créer un bundle</s-link>
+        <s-link href="/app/sync">Synchronisation</s-link>
       </s-app-nav>
       <Outlet />
     </AppProvider>

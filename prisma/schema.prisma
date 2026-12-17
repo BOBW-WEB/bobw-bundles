@@ -49,6 +49,10 @@ model Bundle {
   priceCents       Int
   compareAtCents   Int?
   variantCount     Int               @default(1)
+  // Ajouter automatiquement les nouvelles variantes des produits (ex. nouvelle taille)
+  includeNewVariants Boolean         @default(true)
+  // Alerte en attente (composant supprimé/archivé…) : le bundle demande une décision
+  alert            String?
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
   components       BundleComponent[]
@@ -67,6 +71,8 @@ model BundleComponent {
   quantity       Int     @default(1)
   // Variantes choisies, liées par identifiant (JSON : [{ id, title, price }])
   variantsJson   String
+  // Toutes les variantes du produit vues à la dernière synchro (JSON : [id]) pour repérer les nouvelles
+  knownVariantsJson String @default("[]")
   // Part du prix du pack pour ce composant (quantité incluse), en centimes
   amountCents    Int
   // Pourcentage saisi (mode "percent" seulement)
@@ -87,6 +93,23 @@ model BundleHistory {
   before    String
   undone    Boolean  @default(false)
   createdAt DateTime @default(now())
+
+  @@index([shop, createdAt])
+}
+
+// Journal de synchronisation : ce qui a changé, quand, sur quels bundles.
+model SyncLog {
+  id          Int      @id @default(autoincrement())
+  shop        String
+  bundleId    Int?
+  bundleTitle String?
+  // "rename" | "variant-added" | "variant-removed" | "component-archived" | "component-deleted" | "price" | "error"
+  kind        String
+  message     String
+  // Demande une décision de l'utilisateur
+  needsAction Boolean  @default(false)
+  resolved    Boolean  @default(false)
+  createdAt   DateTime @default(now())
 
   @@index([shop, createdAt])
 }

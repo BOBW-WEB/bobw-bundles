@@ -385,8 +385,8 @@ export default function BundleList() {
             />
             <StatTile
               label="À vérifier"
-              value={bundles.filter((b) => b.productMissing).length}
-              tone={bundles.some((b) => b.productMissing) ? "critical" : undefined}
+              value={bundles.filter((b) => b.productMissing || b.alert || b.stock?.outOfStock).length}
+              tone={bundles.some((b) => b.productMissing || b.alert) ? "critical" : undefined}
             />
           </div>
 
@@ -710,7 +710,17 @@ export default function BundleList() {
                             <s-option value="ARCHIVED">Archivé</s-option>
                           </Field>
                         ) : (
-                          <s-badge tone={st.tone}>{st.label}</s-badge>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                            <s-badge tone={st.tone}>{st.label}</s-badge>
+                            {b.alert && (
+                              <span title={b.alert}>
+                                <s-badge tone="critical" icon="alert-triangle">
+                                  À vérifier
+                                </s-badge>
+                              </span>
+                            )}
+                            <StockLabel stock={b.stock} />
+                          </div>
                         )}
                       </s-table-cell>
                     </s-table-row>
@@ -770,6 +780,30 @@ export default function BundleList() {
         </>
       )}
     </s-page>
+  );
+}
+
+function StockLabel({
+  stock,
+}: {
+  stock: { min: number | null; max: number | null; outOfStock: number; variants: number } | null;
+}) {
+  if (!stock) return null;
+  const grey = { color: "#616161", fontSize: 12, whiteSpace: "nowrap" as const };
+  if (stock.min === null) return <span style={grey}>Stock illimité</span>;
+  if (stock.outOfStock === stock.variants) return <span style={{ ...grey, color: "#C9372C" }}>Rupture</span>;
+  const range =
+    stock.max !== null && stock.max !== stock.min ? `${stock.min}–${stock.max}` : `${stock.min}`;
+  return (
+    <span style={grey}>
+      Stock : {range}
+      {stock.outOfStock > 0 && (
+        <span style={{ color: "#C9372C" }}>
+          {" "}
+          · {stock.outOfStock} variante{stock.outOfStock > 1 ? "s" : ""} en rupture
+        </span>
+      )}
+    </span>
   );
 }
 

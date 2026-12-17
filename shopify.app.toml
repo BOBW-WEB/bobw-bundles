@@ -7,7 +7,7 @@ embedded = true
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products,write_cart_transforms,write_metaobjects,write_metaobject_definitions"
+scopes = "write_products,read_inventory,write_cart_transforms,write_metaobjects,write_metaobject_definitions"
 
 [product.metafields.app.demo_info]
 type = "single_line_text_field"
@@ -44,15 +44,22 @@ type = "multi_line_text_field"
 [webhooks]
 api_version = "2027-01"
 
-# TEMPORAIRE (dev en --use-localhost) : Shopify refuse les webhooks vers localhost.
-# À remettre avant la mise en production (et en phase 3 pour la synchro des variantes).
-#  [[webhooks.subscriptions]]
-#  uri = "/webhooks/app/uninstalled"
-#  topics = [ "app/uninstalled" ]
-#
-#  [[webhooks.subscriptions]]
-#  uri = "/webhooks/app/scopes_update"
-#  topics = [ "app/scopes_update" ]
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+  # Phase 3 : synchro automatique des bundles quand un produit change
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/update"
+  topics = [ "products/update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/delete"
+  topics = [ "products/delete" ]
 
 [auth]
 redirect_urls = [ "https://example.com/api/auth" ]

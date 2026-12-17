@@ -96,6 +96,8 @@ export type BundleFormData = {
   compareAtPrice: string; // "" si vide
   priceMode: PriceMode;
   components: ComponentInput[];
+  /** Ajouter automatiquement les nouvelles variantes (nouvelle taille…). Par défaut : oui. */
+  includeNewVariants?: boolean;
 };
 
 export type SaveOptions = {
@@ -185,12 +187,19 @@ export async function saveBundle(
       : null;
 
   // Variantes déjà présentes sur le pack : on les réutilise pour garder leurs identifiants.
-  const existingVariantIds = new Map<string, string>();
+  // On les retrouve d'abord par les IDENTIFIANTS des variantes composants (jamais par le nom) :
+  // renommer une taille ne recrée donc pas la variante du pack.
+  const existingByPicks = new Map<string, string>();
+  const existingByOptions = new Map<string, string>();
   if (existing) {
     const data = await gql<{
       product: {
         variants: {
-          nodes: { id: string; selectedOptions: { name: string; value: string }[] }[];
+          nodes: {
+            id: string;
+            selectedOptions: { name: string; value: string }[];
+            bundle: { jsonValue: BundleMetafield | null } | null;
+          }[];
         };
       } | null;
     }>(
@@ -199,17 +208,30 @@ export async function saveBundle(
       query BundleVariants($id: ID!) {
         product(id: $id) {
           variants(first: 250) {
-            nodes { id selectedOptions { name value } }
+            nodes {
+              id
+              selectedOptions { name value }
+              bundle: metafield(namespace: "$app", key: "bundle") { jsonValue }
+            }
           }
         }
       }`,
       { id: existing.productId },
     );
     for (const v of data.product?.variants.nodes ?? []) {
-      const key = v.selectedOptions.map((o) => `${o.name}:${o.value}`).join("|");
-      existingVariantIds.set(key, v.id);
+      const picks = v.bundle?.jsonValue?.components?.map((c) => c.id);
+      if (picks?.length) existingByPicks.set(picks.join("|"), v.id);
+      existingByOptions.set(v.selectedOptions.map((o) => `${o.name}:${o.value}`).join("|"), v.id);
     }
   }
+  const used = new Set<string>();
+  const existingIdFor = (variant: (typeof pack.variants)[number]) => {
+    const byPicks = existingByPicks.get(variant.picks.map((p) => p.id).join("|"));
+    const id = byPicks ?? existingByOptions.get(variant.key);
+    if (!id || used.has(id)) return undefined;
+    used.add(id);
+    return id;
+  };
 
   const multipleVariants = pack.variants.length > 1;
   const tags = data.tags
@@ -233,7 +255,7 @@ export async function saveBundle(
         : data.sku.trim()
       : undefined;
     return {
-      ...(existingVariantIds.get(variant.key) ? { id: existingVariantIds.get(variant.key) } : {}),
+      ...((id) => (id ? { id } : {}))(existingIdFor(variant)),
       optionValues: variant.optionValues,
       price: centsToString(priceCents),
       compareAtPrice: compareAtCents ? centsToString(compareAtCents) : null,
@@ -298,7 +320,33 @@ export async function saveBundle(
   // Composition lisible, toujours visible dans la fiche produit (section Métachamps).
   await writeComposition(admin, product.id, compositionText(data.components, allocation.amounts));
 
+  // Variantes déjà vues pour chaque produit (pour repérer les nouvelles à la prochaine synchro).
+  const previousKnown = new Map<string, string>();
+  if (existing) {
+    const rows = await prisma.bundleComponent.findMany({ where: { bundleId: existing.id } });
+    rows.forEach((r) => previousKnown.set(r.productId, r.knownVariantsJson));
+  }
+
+  // Produits nouveaux dans le bundle : on note toutes leurs variantes actuelles.
+  const missingKnown = data.components.filter((c) => !previousKnown.has(c.productId)).map((c) => c.productId);
+  if (missingKnown.length > 0) {
+    const known = await gql<{
+      nodes: ({ id: string; variants: { nodes: { id: string }[] } } | null)[];
+    }>(
+      admin,
+      `#graphql
+      query KnownVariants($ids: [ID!]!) {
+        nodes(ids: $ids) { ... on Product { id variants(first: 250) { nodes { id } } } }
+      }`,
+      { ids: missingKnown },
+    );
+    for (const n of known.nodes) {
+      if (n && "id" in n) previousKnown.set(n.id, JSON.stringify(n.variants.nodes.map((v) => v.id)));
+    }
+  }
+
   const componentRows = data.components.map((c, i) => ({
+    knownVariantsJson: previousKnown.get(c.productId) ?? "[]",
     position: i,
     productId: c.productId,
     productTitle: c.productTitle,
@@ -309,6 +357,9 @@ export async function saveBundle(
   }));
 
   const bundleData = {
+    includeNewVariants: data.includeNewVariants ?? true,
+    // Enregistrer depuis l'app vaut décision : l'alerte est levée.
+    alert: null,
     shop,
     productId: product.id,
     title: product.title,
@@ -391,6 +442,7 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
     price: centsToString(bundle.priceCents),
     compareAtPrice: bundle.compareAtCents ? centsToString(bundle.compareAtCents) : "",
     priceMode: bundle.priceMode as PriceMode,
+    includeNewVariants: bundle.includeNewVariants,
     components: bundle.components.map((c) => ({
       productId: c.productId,
       productTitle: c.productTitle,
@@ -406,7 +458,16 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
   const images = await fetchProductImages(admin, form.components.map((c) => c.productId));
   form.components = form.components.map((c) => ({ ...c, imageUrl: images.get(c.productId) ?? null }));
 
-  return { bundle, form, productMissing: !product, priceSynced: sync.changed, mixedPrices: sync.mixedPrices };
+  const stock = (await computeStocks(admin, [bundle])).get(bundle.id) ?? null;
+
+  return {
+    bundle,
+    form,
+    stock,
+    productMissing: !product,
+    priceSynced: sync.changed,
+    mixedPrices: sync.mixedPrices,
+  };
 }
 
 /** Liste des bundles de la boutique, avec les infos à jour du produit Shopify. */
@@ -494,6 +555,7 @@ export async function listBundles(admin: Admin, shop: string) {
     admin,
     bundles.flatMap((b) => b.components.map((c) => c.productId)),
   );
+  const stocks = await computeStocks(admin, bundles);
 
   return bundles.map((b) => {
     const product = byId.get(b.productId);
@@ -516,6 +578,8 @@ export async function listBundles(admin: Admin, shop: string) {
       variantCount: b.variantCount,
       priceCents: b.priceCents,
       normalCents,
+      alert: b.alert,
+      stock: stocks.get(b.id) ?? null,
       components: b.components.map((c) => ({
         productId: c.productId,
         title: c.productTitle,
@@ -947,4 +1011,80 @@ function addComponentToForm(
     components.forEach((c, i) => (c.value = String(pct[i] / 100)));
   }
   return { price: centsToString(newPrice), components: components.map((c) => ({ ...c })) };
+}
+
+// ---------- Phase 3 : stock du pack ----------
+
+export type BundleStock = {
+  /** Packs disponibles pour la variante du pack la moins disponible (null = illimité). */
+  min: number | null;
+  max: number | null;
+  /** Variantes du pack en rupture. */
+  outOfStock: number;
+  variants: number;
+};
+
+/**
+ * Stock de chaque bundle = pour chaque variante du pack, le minimum sur ses produits
+ * de (stock du produit ÷ quantité dans le pack). Les produits sans suivi de stock comptent comme illimités.
+ */
+export async function computeStocks(
+  admin: Admin,
+  bundles: { id: number; components: { quantity: number; variantsJson: string; productTitle: string; productId: string }[] }[],
+) {
+  const variantIds = [
+    ...new Set(
+      bundles.flatMap((b) =>
+        b.components.flatMap((c) => (JSON.parse(c.variantsJson) as ComponentVariant[]).map((v) => v.id)),
+      ),
+    ),
+  ];
+  const stock = new Map<string, number | null>();
+  for (let i = 0; i < variantIds.length; i += 250) {
+    const data = await gql<{
+      nodes: ({ id: string; inventoryQuantity: number | null; inventoryItem: { tracked: boolean } } | null)[];
+    }>(
+      admin,
+      `#graphql
+      query ComponentStock($ids: [ID!]!) {
+        nodes(ids: $ids) {
+          ... on ProductVariant { id inventoryQuantity inventoryItem { tracked } }
+        }
+      }`,
+      { ids: variantIds.slice(i, i + 250) },
+    );
+    for (const n of data.nodes) {
+      if (n && "id" in n) stock.set(n.id, n.inventoryItem.tracked ? Math.max(0, n.inventoryQuantity ?? 0) : null);
+    }
+  }
+
+  const result = new Map<number, BundleStock>();
+  for (const b of bundles) {
+    const pack = buildPackVariants(
+      b.components.map((c) => ({
+        productId: c.productId,
+        productTitle: c.productTitle,
+        quantity: c.quantity,
+        variants: JSON.parse(c.variantsJson) as ComponentVariant[],
+        value: "",
+      })),
+    );
+    const perVariant = pack.variants.map((v) =>
+      v.picks.reduce<number | null>((min, pick, i) => {
+        if (!stock.has(pick.id)) return 0; // variante supprimée
+        const qty = stock.get(pick.id);
+        if (qty === null || qty === undefined) return min;
+        const packs = Math.floor(qty / Math.max(1, b.components[i].quantity));
+        return min === null ? packs : Math.min(min, packs);
+      }, null),
+    );
+    const finite = perVariant.filter((x): x is number => x !== null);
+    result.set(b.id, {
+      min: finite.length ? Math.min(...finite) : null,
+      max: finite.length && finite.length === perVariant.length ? Math.max(...finite) : null,
+      outOfStock: perVariant.filter((x) => x === 0).length,
+      variants: perVariant.length,
+    });
+  }
+  return result;
 }

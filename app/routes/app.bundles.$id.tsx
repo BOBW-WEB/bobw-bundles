@@ -22,7 +22,7 @@ import {
   type ComponentInput,
   type PriceMode,
 } from "../lib/bundle-pricing";
-import { Field } from "../components/Field";
+import { Check, Field } from "../components/Field";
 import { ShareBar, ShareDot } from "../components/ShareBar";
 
 const EMPTY_FORM: BundleFormData = {
@@ -45,6 +45,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     return {
       bundleId: null,
       form: EMPTY_FORM,
+      stock: null,
+      alert: null as string | null,
       productId: null,
       productMissing: false,
       priceSynced: false,
@@ -60,6 +62,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     bundleId: result.bundle.id,
     form: result.form,
     productId: result.bundle.productId,
+    stock: result.stock,
+    alert: result.bundle.alert,
     productMissing: result.productMissing,
     priceSynced: result.priceSynced,
     mixedPrices: result.mixedPrices,
@@ -93,7 +97,8 @@ type ActionResult = { ok: boolean; bundleId?: number; errors?: string[]; deleted
 
 export default function BundleEditor() {
   const loaderData = useLoaderData<typeof loader>();
-  const { bundleId, productId, productMissing, priceSynced, mixedPrices, cartTransform } = loaderData;
+  const { bundleId, productId, productMissing, priceSynced, mixedPrices, cartTransform, stock, alert } =
+    loaderData;
   const shopify = useAppBridge();
   const navigate = useNavigate();
   const fetcher = useFetcher<ActionResult>();
@@ -331,6 +336,12 @@ export default function BundleEditor() {
           </s-paragraph>
         </s-banner>
       )}
+      {alert && (
+        <s-banner tone="critical" heading="Ce bundle demande ton attention">
+          <s-paragraph>{alert}</s-paragraph>
+          <s-paragraph>Corrige les produits ci-dessous puis enregistre : l’alerte disparaîtra.</s-paragraph>
+        </s-banner>
+      )}
       {priceSynced && (
         <s-banner tone="info" heading="Prix mis à jour depuis Shopify">
           <s-paragraph>
@@ -546,6 +557,14 @@ export default function BundleEditor() {
                 />
               </s-grid>
 
+              {stock && (
+                <s-text color="subdued">
+                  {stock.min === null
+                    ? "Stock : illimité (produits sans suivi de stock)."
+                    : `Stock disponible : ${stock.max !== null && stock.max !== stock.min ? `${stock.min} à ${stock.max} packs selon la variante` : `${stock.min} pack${stock.min > 1 ? "s" : ""}`}${stock.outOfStock ? ` · ${stock.outOfStock} variante(s) en rupture` : ""} (calculé sur le produit le moins disponible).`}
+                </s-text>
+              )}
+
               <s-stack direction="inline" gap="base" alignItems="center">
                 <s-badge tone={allocation.ok ? "success" : "critical"} icon={allocation.ok ? "check" : "alert-triangle"}>
                   {allocation.ok ? "Répartition complète" : allocation.error ?? "Répartition incomplète"}
@@ -608,6 +627,12 @@ export default function BundleEditor() {
             details="Séparés par des virgules"
             value={form.tags}
             onValue={(v) => set("tags", v)}
+          />
+          <Check
+            label="Ajouter automatiquement les nouvelles variantes (ex. nouvelle taille)"
+            labelAccessibilityVisibility="visible"
+            checked={form.includeNewVariants ?? true}
+            onChecked={(on) => set("includeNewVariants", on)}
           />
           {productId && (
             <s-link
