@@ -20,18 +20,46 @@ type FieldProps = {
   max?: number;
   step?: number;
   rows?: number;
+  /** Champ de nombre (prix, %) : seuls les chiffres et une virgule sont acceptés. */
+  decimal?: boolean;
   children?: React.ReactNode;
 };
 
-export function Field({ tag = "s-text-field", value, onValue, children, error, ...rest }: FieldProps) {
+/** Garde seulement les chiffres et un séparateur décimal, 2 décimales max. "12a,5x0" -> "12,50" */
+export function sanitizeDecimal(raw: string): string {
+  const cleaned = raw.replace(/[^\d.,]/g, "");
+  const sepIndex = cleaned.search(/[.,]/);
+  if (sepIndex === -1) return cleaned;
+  const intPart = cleaned.slice(0, sepIndex);
+  const decPart = cleaned.slice(sepIndex + 1).replace(/[.,]/g, "").slice(0, 2);
+  return `${intPart}${cleaned[sepIndex]}${decPart}`;
+}
+
+export function Field({
+  tag = "s-text-field",
+  value,
+  onValue,
+  children,
+  error,
+  decimal = false,
+  ...rest
+}: FieldProps) {
   const ref = useRef<HTMLElement & { value: string }>(null);
   const onValueRef = useRef(onValue);
   onValueRef.current = onValue;
+  const decimalRef = useRef(decimal);
+  decimalRef.current = decimal;
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const handler = () => onValueRef.current(String(el.value ?? ""));
+    const handler = () => {
+      const raw = String(el.value ?? "");
+      const next = decimalRef.current ? sanitizeDecimal(raw) : raw;
+      // Efface tout de suite les lettres tapées dans un champ de nombre.
+      if (next !== raw) el.value = next;
+      onValueRef.current(next);
+    };
     el.addEventListener("input", handler);
     el.addEventListener("change", handler);
     return () => {

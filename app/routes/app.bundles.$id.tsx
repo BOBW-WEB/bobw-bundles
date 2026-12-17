@@ -321,6 +321,7 @@ export default function BundleEditor() {
                       tag="s-text-field"
                       label={form.priceMode === "percent" ? "Part du prix (%)" : "Part du prix (€, quantité incluse)"}
                       suffix={form.priceMode === "percent" ? "%" : "€"}
+                      decimal
                       placeholder="0"
                       value={c.value}
                       details={
@@ -417,6 +418,7 @@ export default function BundleEditor() {
           </Field>
           <Field
             label="Prix du pack"
+            decimal
             suffix="€"
             placeholder="0,00"
             value={form.price}
@@ -424,6 +426,7 @@ export default function BundleEditor() {
           />
           <Field
             label="Prix barré (optionnel)"
+            decimal
             suffix="€"
             placeholder="0,00"
             value={form.compareAtPrice}
