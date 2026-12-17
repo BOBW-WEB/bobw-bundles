@@ -17,6 +17,14 @@ description = "Tracks products created by the Shopify app template for developme
   [product.metafields.app.demo_info.access]
   admin = "merchant_read_write"
 
+[product.metafields.app.bundle_composition]
+type = "multi_line_text_field"
+name = "Composition du bundle"
+description = "Produits inclus et part du prix de chacun (géré par BOBW Bundles)"
+
+  [product.metafields.app.bundle_composition.access]
+  admin = "merchant_read"
+
 [metaobjects.app.example]
 name = "Example"
 description = "An example metaobject definition created by this template"

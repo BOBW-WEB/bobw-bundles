@@ -98,7 +98,20 @@ const MODE_LABEL: Record<string, string> = {
   auto: "Auto",
 };
 
-type BulkKind = "price-set" | "price-percent" | "status" | "tags-add" | "tags-remove";
+type BulkKind =
+  | "price-set"
+  | "price-percent"
+  | "status"
+  | "tags-add"
+  | "tags-remove"
+  | "component-add"
+  | "component-replace";
+
+type PickedProduct = {
+  productId: string;
+  productTitle: string;
+  variants: { id: string; title: string; price: string }[];
+};
 
 type Draft = { title: string; price: string; status: string };
 
@@ -189,6 +202,38 @@ export default function BundleList() {
   // ---------- Actions groupées ----------
   const [bulkKind, setBulkKind] = useState<BulkKind>("price-percent");
   const [bulkValue, setBulkValue] = useState("");
+  // Ajouter / remplacer un produit
+  const [picked, setPicked] = useState<PickedProduct | null>(null);
+  const [addQty, setAddQty] = useState("1");
+  const [increasePrice, setIncreasePrice] = useState(true);
+  const [replaceFrom, setReplaceFrom] = useState("");
+
+  // Produits présents dans les bundles sélectionnés (pour « remplacer »).
+  const selectedComponents = useMemo(() => {
+    const map = new Map<string, string>();
+    bundles
+      .filter((b) => selected.includes(b.id))
+      .forEach((b) => b.components.forEach((c) => map.set(c.productId, c.title)));
+    return [...map.entries()].map(([productId, title]) => ({ productId, title }));
+  }, [bundles, selected]);
+
+  const pickProduct = async () => {
+    const result = await shopify.resourcePicker({
+      type: "product",
+      action: "select",
+      multiple: false,
+      filter: { variants: true },
+    });
+    const p = result?.[0];
+    if (!p) return;
+    setPicked({
+      productId: p.id,
+      productTitle: p.title,
+      variants: (p.variants ?? [])
+        .filter((v) => v.id)
+        .map((v) => ({ id: v.id as string, title: v.title || "Default Title", price: String(v.price ?? "0") })),
+    });
+  };
   const applyBulk = () => {
     if (selected.length === 0) return;
     let change: QuickChange;
@@ -216,6 +261,25 @@ export default function BundleList() {
         change = { removeTags: tags };
         label = `Tags retirés : ${tags.join(", ")} (${n})`;
         break;
+      case "component-add":
+        if (!picked) return;
+        change = {
+          addComponent: {
+            ...picked,
+            quantity: Math.max(1, Math.floor(Number(addQty) || 1)),
+            amount: bulkValue || "0",
+            increasePrice,
+          },
+        };
+        label = `Produit ajouté : ${picked.productTitle} (${n})`;
+        break;
+      case "component-replace": {
+        if (!picked || !replaceFrom) return;
+        const fromTitle = selectedComponents.find((c) => c.productId === replaceFrom)?.title ?? "";
+        change = { replaceComponent: { fromProductId: replaceFrom, ...picked } };
+        label = `« ${fromTitle} » remplacé par « ${picked.productTitle} » (${n})`;
+        break;
+      }
     }
     fetcher.submit(
       { intent: "bulk", ids: selected, change, label } as unknown as Record<string, never>,
@@ -226,7 +290,9 @@ export default function BundleList() {
     bulkKind === "status" ||
     (bulkKind === "price-set" && toCents(bulkValue) > 0) ||
     (bulkKind === "price-percent" && /^-?\d+([.,]\d+)?$/.test(bulkValue.trim())) ||
-    (bulkKind.startsWith("tags") && bulkValue.trim() !== "");
+    (bulkKind.startsWith("tags") && bulkValue.trim() !== "") ||
+    (bulkKind === "component-add" && !!picked) ||
+    (bulkKind === "component-replace" && !!picked && !!replaceFrom && replaceFrom !== picked.productId);
 
   const undo = () =>
     fetcher.submit({ intent: "undo" } as unknown as Record<string, never>, {
@@ -254,6 +320,8 @@ export default function BundleList() {
     if (d.intent === "bulk") {
       setSelected([]);
       setBulkValue("");
+      setPicked(null);
+      setReplaceFrom("");
     }
   }, [fetcher.state, fetcher.data, shopify]);
 
@@ -325,6 +393,8 @@ export default function BundleList() {
                   onValue={(v) => {
                     setBulkKind(v as BulkKind);
                     setBulkValue(v === "status" ? "ACTIVE" : "");
+                    setPicked(null);
+                    setReplaceFrom("");
                   }}
                 >
                   <s-option value="price-percent">Changer le prix en % (+ ou -)</s-option>
@@ -332,6 +402,8 @@ export default function BundleList() {
                   <s-option value="status">Changer le statut</s-option>
                   <s-option value="tags-add">Ajouter des tags</s-option>
                   <s-option value="tags-remove">Retirer des tags</s-option>
+                  <s-option value="component-add">Ajouter un produit</s-option>
+                  <s-option value="component-replace">Remplacer un produit</s-option>
                 </Field>
                 {bulkKind === "status" ? (
                   <Field tag="s-select" label="Nouveau statut" value={bulkValue || "ACTIVE"} onValue={setBulkValue}>
@@ -347,6 +419,57 @@ export default function BundleList() {
                     value={bulkValue}
                     onValue={(v) => setBulkValue(v.replace(/[^\d.,-]/g, ""))}
                   />
+                ) : bulkKind === "component-add" || bulkKind === "component-replace" ? (
+                  <s-stack direction="inline" gap="base" alignItems="end">
+                    {bulkKind === "component-replace" && (
+                      <Field
+                        tag="s-select"
+                        label="Produit à remplacer"
+                        value={replaceFrom}
+                        onValue={setReplaceFrom}
+                      >
+                        <s-option value="">Choisir…</s-option>
+                        {selectedComponents.map((c) => (
+                          <s-option key={c.productId} value={c.productId}>
+                            {c.title}
+                          </s-option>
+                        ))}
+                      </Field>
+                    )}
+                    <s-button icon="product" onClick={pickProduct}>
+                      {picked
+                        ? `${picked.productTitle} (${picked.variants.length} var.)`
+                        : bulkKind === "component-add"
+                          ? "Choisir le produit à ajouter"
+                          : "Choisir le nouveau produit"}
+                    </s-button>
+                    {bulkKind === "component-add" && (
+                      <>
+                        <Field
+                          tag="s-number-field"
+                          label="Quantité"
+                          min={1}
+                          step={1}
+                          value={addQty}
+                          onValue={setAddQty}
+                        />
+                        <Field
+                          decimal
+                          label="Part du prix (€)"
+                          suffix="€"
+                          placeholder="0,00"
+                          value={bulkValue}
+                          onValue={setBulkValue}
+                        />
+                        <Check
+                          label="Augmenter le prix du pack de ce montant"
+                          labelAccessibilityVisibility="visible"
+                          checked={increasePrice}
+                          onChecked={setIncreasePrice}
+                        />
+                      </>
+                    )}
+                  </s-stack>
                 ) : bulkKind === "price-set" ? (
                   <Field decimal label="Nouveau prix" suffix="€" placeholder="0,00" value={bulkValue} onValue={setBulkValue} />
                 ) : (
@@ -370,8 +493,13 @@ export default function BundleList() {
                 </s-button>
               </s-stack>
               <s-text color="subdued">
-                Quand le prix change, la part de chaque produit est recalculée au prorata (en mode
-                %, les pourcentages sont gardés).
+                {bulkKind === "component-add"
+                  ? increasePrice
+                    ? "Le prix de chaque pack augmente de la part du nouveau produit ; les autres parts ne bougent pas."
+                    : "Le prix des packs ne change pas : les parts des autres produits baissent au prorata."
+                  : bulkKind === "component-replace"
+                    ? "Le nouveau produit reprend la quantité et la part du prix de l’ancien."
+                    : "Quand le prix change, la part de chaque produit est recalculée au prorata (en mode %, les pourcentages sont gardés)."}
               </s-text>
             </s-section>
           )}

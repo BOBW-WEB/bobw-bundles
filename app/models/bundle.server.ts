@@ -21,6 +21,40 @@ type Admin = AdminApiContext;
 export const CART_TRANSFORM_HANDLE = "bundle-price-split";
 export const METAFIELD_NAMESPACE = "$app";
 export const METAFIELD_KEY = "bundle";
+/** Metafield produit visible dans la fiche produit (déclaré dans shopify.app.toml). */
+export const COMPOSITION_KEY = "bundle_composition";
+
+/** Texte lisible de la composition, ex. « 2 × T-shirt (S, M) : 30,00 € ». */
+function compositionText(components: { productTitle: string; quantity: number; variants: ComponentVariant[] }[], amounts: number[]) {
+  const euros = (cents: number) => `${centsToString(cents).replace(".", ",")} €`;
+  return components
+    .map((c, i) => {
+      const variants = c.variants.map((v) => v.title).filter((t) => t !== "Default Title");
+      return `${c.quantity} × ${c.productTitle}${variants.length ? ` (${variants.join(", ")})` : ""} : ${euros(amounts[i])}`;
+    })
+    .join("\n");
+}
+
+async function writeComposition(admin: Admin, productId: string, text: string) {
+  await gql(
+    admin,
+    `#graphql
+    mutation SetBundleComposition($metafields: [MetafieldsSetInput!]!) {
+      metafieldsSet(metafields: $metafields) { userErrors { message } }
+    }`,
+    {
+      metafields: [
+        {
+          ownerId: productId,
+          namespace: METAFIELD_NAMESPACE,
+          key: COMPOSITION_KEY,
+          type: "multi_line_text_field",
+          value: text,
+        },
+      ],
+    },
+  );
+}
 
 export type BundleFormData = {
   title: string;
@@ -231,6 +265,9 @@ export async function saveBundle(
   }
   const product = result.productSet.product;
 
+  // Composition lisible, toujours visible dans la fiche produit (section Métachamps).
+  await writeComposition(admin, product.id, compositionText(data.components, allocation.amounts));
+
   const componentRows = data.components.map((c, i) => ({
     position: i,
     productId: c.productId,
@@ -380,6 +417,7 @@ export async function listBundles(admin: Admin, shop: string) {
       title: string;
       status: string;
       totalInventory: number | null;
+      composition: { value: string } | null;
       featuredMedia: { preview: { image: { url: string } | null } | null } | null;
     } | null)[];
   }>(
@@ -390,6 +428,7 @@ export async function listBundles(admin: Admin, shop: string) {
         ... on Product {
           id title status totalInventory
           featuredMedia { preview { image { url(transform: { maxWidth: 80 }) } } }
+          composition: metafield(namespace: "$app", key: "bundle_composition") { value }
         }
       }
     }`,
@@ -398,6 +437,25 @@ export async function listBundles(admin: Admin, shop: string) {
   const byId = new Map(
     data.nodes.filter((n): n is NonNullable<typeof n> => !!n && "id" in n).map((n) => [n.id, n]),
   );
+
+  // Bundles créés avant l'ajout de la composition visible : on la remplit.
+  for (const b of bundles) {
+    const product = byId.get(b.productId);
+    if (product && !product.composition?.value) {
+      await writeComposition(
+        admin,
+        b.productId,
+        compositionText(
+          b.components.map((c) => ({
+            productTitle: c.productTitle,
+            quantity: c.quantity,
+            variants: JSON.parse(c.variantsJson) as ComponentVariant[],
+          })),
+          b.components.map((c) => c.amountCents),
+        ),
+      );
+    }
+  }
 
   return bundles.map((b) => {
     const product = byId.get(b.productId);
@@ -413,6 +471,7 @@ export async function listBundles(admin: Admin, shop: string) {
       priceMode: b.priceMode,
       variantCount: b.variantCount,
       components: b.components.map((c) => ({
+        productId: c.productId,
         title: c.productTitle,
         quantity: c.quantity,
         amount: centsToString(c.amountCents),
@@ -568,6 +627,18 @@ export async function syncPriceFromShopify(admin: Admin, shop: string, bundleId:
   ]);
 
   if (priceChanged) {
+    await writeComposition(
+      admin,
+      bundle.productId,
+      compositionText(
+        bundle.components.map((c) => ({
+          productTitle: c.productTitle,
+          quantity: c.quantity,
+          variants: JSON.parse(c.variantsJson) as ComponentVariant[],
+        })),
+        amounts,
+      ),
+    );
     // Met à jour la composition lue par la fonction du panier (25 variantes par appel).
     const metafields = variants
       .filter((v) => v.bundle?.jsonValue?.components?.length)
@@ -611,6 +682,23 @@ export type QuickChange = {
   status?: BundleFormData["status"];
   addTags?: string[];
   removeTags?: string[];
+  /** Ajouter un produit au bundle. amount = sa part du prix en €. */
+  addComponent?: {
+    productId: string;
+    productTitle: string;
+    variants: ComponentVariant[];
+    quantity: number;
+    amount: string;
+    /** true : le prix du pack augmente de amount ; false : les autres parts baissent. */
+    increasePrice: boolean;
+  };
+  /** Remplacer un produit par un autre (même quantité, même part du prix). */
+  replaceComponent?: {
+    fromProductId: string;
+    productId: string;
+    productTitle: string;
+    variants: ComponentVariant[];
+  };
 };
 
 /** Applique une modification rapide à plusieurs bundles (une seule entrée d'historique). */
@@ -639,6 +727,39 @@ export async function quickUpdateBundles(
       change.addTags?.forEach((t) => tags.add(t));
       const remove = new Set((change.removeTags ?? []).map((t) => t.toLowerCase()));
       form.tags = [...tags].filter((t) => !remove.has(t.toLowerCase())).join(", ");
+    }
+
+    if (change.replaceComponent) {
+      const r = change.replaceComponent;
+      const index = form.components.findIndex((c) => c.productId === r.fromProductId);
+      if (index === -1) {
+        results.push({ id, title: form.title, ok: false, errors: ["Ne contient pas le produit à remplacer."] });
+        continue;
+      }
+      if (form.components.some((c) => c.productId === r.productId)) {
+        results.push({ id, title: form.title, ok: false, errors: [`Contient déjà « ${r.productTitle} ».`] });
+        continue;
+      }
+      form.components = form.components.map((c, i) =>
+        i === index
+          ? { ...c, productId: r.productId, productTitle: r.productTitle, variants: r.variants }
+          : c,
+      );
+    }
+
+    if (change.addComponent) {
+      const a = change.addComponent;
+      if (form.components.some((c) => c.productId === a.productId)) {
+        results.push({ id, title: form.title, ok: false, errors: [`Contient déjà « ${a.productTitle} ».`] });
+        continue;
+      }
+      const added = addComponentToForm(form, a);
+      if ("error" in added) {
+        results.push({ id, title: form.title, ok: false, errors: [added.error] });
+        continue;
+      }
+      form.price = added.price;
+      form.components = added.components;
     }
 
     if (change.price) {
@@ -728,4 +849,54 @@ export async function getHistory(shop: string, take = 15) {
       });
   }
   return groups.slice(0, take);
+}
+
+/**
+ * Ajoute un produit au formulaire d'un bundle en gardant une répartition valide.
+ * - increasePrice : le pack coûte « amount » de plus, les autres parts ne bougent pas.
+ * - sinon : le prix du pack ne bouge pas, les autres parts baissent au prorata.
+ */
+function addComponentToForm(
+  form: BundleFormData,
+  a: NonNullable<QuickChange["addComponent"]>,
+): { price: string; components: ComponentInput[] } | { error: string } {
+  const oldPrice = toCents(form.price);
+  const amount = form.priceMode === "auto" ? 0 : toCents(a.amount);
+  if (form.priceMode !== "auto" && (!Number.isFinite(amount) || amount < 0)) {
+    return { error: "Part du prix du nouveau produit invalide." };
+  }
+  const quantity = Math.max(1, Math.floor(a.quantity || 1));
+  if (amount % quantity !== 0) {
+    return { error: `La part du nouveau produit doit se diviser par sa quantité (${quantity}).` };
+  }
+  const current = computeAllocation(form.priceMode, oldPrice, form.components);
+  if (!current.ok) return { error: current.error ?? "Répartition actuelle invalide." };
+
+  const newPrice = a.increasePrice ? oldPrice + amount : oldPrice;
+  if (!a.increasePrice && amount >= oldPrice) {
+    return { error: "La part du nouveau produit dépasse le prix du pack." };
+  }
+  const others = a.increasePrice
+    ? current.amounts
+    : splitByWeights(oldPrice - amount, current.amounts, form.components.map((c) => c.quantity));
+  const amounts = [...others, amount];
+
+  const newComponent: ComponentInput = {
+    productId: a.productId,
+    productTitle: a.productTitle,
+    quantity,
+    variants: a.variants,
+    value: "",
+  };
+  const components = [...form.components, newComponent];
+
+  if (form.priceMode === "eur") {
+    components.forEach((c, i) => (c.value = centsToString(amounts[i])));
+  } else if (form.priceMode === "percent") {
+    // Pourcentages à 2 décimales ; l'arrondi va sur le dernier pour faire 100 % pile.
+    const pct = amounts.map((x) => Math.round((x / newPrice) * 10000));
+    pct[pct.length - 1] += 10000 - pct.reduce((sum, x) => sum + x, 0);
+    components.forEach((c, i) => (c.value = String(pct[i] / 100)));
+  }
+  return { price: centsToString(newPrice), components: components.map((c) => ({ ...c })) };
 }
