@@ -17,6 +17,8 @@ export type ComponentInput = {
   // En mode "eur" : montant en euros pour ce composant (quantité incluse).
   // En mode "percent" : pourcentage du prix du pack.
   value: string;
+  /** Image du produit (affichage seulement, pas enregistrée). */
+  imageUrl?: string | null;
 };
 
 /** "12,50" ou "12.50" -> 1250 centimes. Renvoie NaN si invalide. */
@@ -275,4 +277,18 @@ export function rescaleComponents(
     components.map((c) => c.quantity),
   );
   return components.map((c, i) => ({ ...c, value: centsToString(amounts[i]) }));
+}
+
+/** Prix « normal » : ce que coûteraient les produits achetés séparément (1re variante × quantité). */
+export function normalPriceCents(components: { quantity: number; variants: ComponentVariant[] }[]): number {
+  return components.reduce((sum, c) => {
+    const unit = toCents(c.variants[0]?.price ?? "0");
+    return sum + (Number.isFinite(unit) ? unit : 0) * Math.max(1, c.quantity);
+  }, 0);
+}
+
+/** Format français : 1234 -> "12,34 €". */
+export function formatEuros(cents: number): string {
+  if (!Number.isFinite(cents)) return "—";
+  return `${(cents / 100).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 }

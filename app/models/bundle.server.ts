@@ -5,6 +5,7 @@ import {
   buildPackVariants,
   centsToString,
   computeAllocation,
+  normalPriceCents,
   rescaleComponents,
   splitByWeights,
   toCents,
@@ -30,9 +31,38 @@ function compositionText(components: { productTitle: string; quantity: number; v
   return components
     .map((c, i) => {
       const variants = c.variants.map((v) => v.title).filter((t) => t !== "Default Title");
-      return `${c.quantity} × ${c.productTitle}${variants.length ? ` (${variants.join(", ")})` : ""} : ${euros(amounts[i])}`;
+      const total = amounts.reduce((sum, a) => sum + a, 0);
+      const pct = total > 0 ? Math.round((amounts[i] / total) * 100) : 0;
+      return `${c.quantity} × ${c.productTitle}${variants.length ? ` (${variants.join(", ")})` : ""} : ${euros(amounts[i])} (${pct} %)`;
     })
     .join("\n");
+}
+
+/** Image principale de chaque produit (pour l'affichage). */
+export async function fetchProductImages(admin: Admin, productIds: string[]) {
+  const ids = [...new Set(productIds)];
+  const images = new Map<string, string | null>();
+  for (let i = 0; i < ids.length; i += 250) {
+    const data = await gql<{
+      nodes: ({ id: string; featuredMedia: { preview: { image: { url: string } | null } | null } | null } | null)[];
+    }>(
+      admin,
+      `#graphql
+      query ProductImages($ids: [ID!]!) {
+        nodes(ids: $ids) {
+          ... on Product {
+            id
+            featuredMedia { preview { image { url(transform: { maxWidth: 160 }) } } }
+          }
+        }
+      }`,
+      { ids: ids.slice(i, i + 250) },
+    );
+    for (const n of data.nodes) {
+      if (n && "id" in n) images.set(n.id, n.featuredMedia?.preview?.image?.url ?? null);
+    }
+  }
+  return images;
 }
 
 async function writeComposition(admin: Admin, productId: string, text: string) {
@@ -373,6 +403,9 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
     })),
   };
 
+  const images = await fetchProductImages(admin, form.components.map((c) => c.productId));
+  form.components = form.components.map((c) => ({ ...c, imageUrl: images.get(c.productId) ?? null }));
+
   return { bundle, form, productMissing: !product, priceSynced: sync.changed, mixedPrices: sync.mixedPrices };
 }
 
@@ -457,8 +490,19 @@ export async function listBundles(admin: Admin, shop: string) {
     }
   }
 
+  const componentImages = await fetchProductImages(
+    admin,
+    bundles.flatMap((b) => b.components.map((c) => c.productId)),
+  );
+
   return bundles.map((b) => {
     const product = byId.get(b.productId);
+    const normalCents = normalPriceCents(
+      b.components.map((c) => ({
+        quantity: c.quantity,
+        variants: JSON.parse(c.variantsJson) as ComponentVariant[],
+      })),
+    );
     return {
       id: b.id,
       productId: b.productId,
@@ -470,11 +514,15 @@ export async function listBundles(admin: Admin, shop: string) {
       compareAtPrice: b.compareAtCents ? centsToString(b.compareAtCents) : null,
       priceMode: b.priceMode,
       variantCount: b.variantCount,
+      priceCents: b.priceCents,
+      normalCents,
       components: b.components.map((c) => ({
         productId: c.productId,
         title: c.productTitle,
         quantity: c.quantity,
         amount: centsToString(c.amountCents),
+        amountCents: c.amountCents,
+        imageUrl: componentImages.get(c.productId) ?? null,
       })),
       updatedAt: b.updatedAt.toISOString(),
     };

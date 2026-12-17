@@ -20,7 +20,8 @@ import {
   type QuickChange,
 } from "../models/bundle.server";
 import { Check, Field, sanitizeDecimal } from "../components/Field";
-import { toCents } from "../lib/bundle-pricing";
+import { formatEuros, toCents } from "../lib/bundle-pricing";
+import { ShareDot } from "../components/ShareBar";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -166,6 +167,7 @@ export default function BundleList() {
   }, []);
 
   // ---------- Sélection ----------
+  const [hideCartWarning, setHideCartWarning] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const visibleIds = filtered.map((b) => b.id);
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id));
@@ -325,43 +327,37 @@ export default function BundleList() {
     }
   }, [fetcher.state, fetcher.data, shopify]);
 
+  const fmtDate = (iso: string) =>
+    new Date(iso).toLocaleString("fr-FR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
   return (
     <s-page heading="Bundles">
       <s-button slot="primary-action" variant="primary" href="/app/bundles/new">
         Créer un bundle
       </s-button>
-      {lastAction && (
-        <s-button slot="secondary-actions" onClick={undo} {...(isBusy ? { disabled: true } : {})}>
-          Annuler la dernière action
-        </s-button>
-      )}
 
-      {!cartTransform.active && (
-        <s-banner tone="warning" heading="Répartition du prix au panier pas encore active">
-          <s-paragraph>
-            La fonction « bundle-price-split » n’est pas encore activée sur la boutique. Détail :{" "}
-            {cartTransform.error}
-          </s-paragraph>
-        </s-banner>
-      )}
-      {lastAction && (
-        <s-banner tone="info">
-          Dernière action : {lastAction.label}. Le bouton « Annuler la dernière action » remet les{" "}
-          {lastAction.count} bundle{lastAction.count > 1 ? "s" : ""} concerné
-          {lastAction.count > 1 ? "s" : ""} comme avant.
-        </s-banner>
+      {!cartTransform.active && !hideCartWarning && (
+        <s-box paddingBlockEnd="base">
+          <s-banner tone="warning" dismissible onDismiss={() => setHideCartWarning(true)}>
+            Le prix par produit au panier n’est pas encore actif sur cette boutique (il faut Shopify
+            Plus pour une app personnalisée, ou la distribution publique). Les bundles s’enregistrent
+            normalement.
+          </s-banner>
+        </s-box>
       )}
       {(failures.length > 0 || (fetcher.data?.errors?.length ?? 0) > 0) && (
-        <s-banner tone="critical" heading="Certaines modifications n’ont pas pu être faites">
-          <s-unordered-list>
-            {failures.map((f) => (
-              <s-list-item key={f.id}>
-                {f.title} : {f.errors.join(" ")}
-              </s-list-item>
-            ))}
-            {fetcher.data?.errors?.map((e) => <s-list-item key={e}>{e}</s-list-item>)}
-          </s-unordered-list>
-        </s-banner>
+        <s-box paddingBlockEnd="base">
+          <s-banner tone="critical" heading="Certaines modifications n’ont pas pu être faites">
+            <s-unordered-list>
+              {failures.map((f) => (
+                <s-list-item key={f.id}>
+                  {f.title} : {f.errors.join(" ")}
+                </s-list-item>
+              ))}
+              {fetcher.data?.errors?.map((e) => <s-list-item key={e}>{e}</s-list-item>)}
+            </s-unordered-list>
+          </s-banner>
+        </s-box>
       )}
 
       {bundles.length === 0 ? (
@@ -379,6 +375,21 @@ export default function BundleList() {
         </s-section>
       ) : (
         <>
+          {/* ---------- Chiffres clés ---------- */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 16 }}>
+            <StatTile label="Bundles" value={bundles.length} />
+            <StatTile label="Actifs" value={bundles.filter((b) => b.status === "ACTIVE").length} tone="success" />
+            <StatTile
+              label="Brouillons / archivés"
+              value={bundles.filter((b) => b.status === "DRAFT" || b.status === "ARCHIVED").length}
+            />
+            <StatTile
+              label="À vérifier"
+              value={bundles.filter((b) => b.productMissing).length}
+              tone={bundles.some((b) => b.productMissing) ? "critical" : undefined}
+            />
+          </div>
+
           {/* ---------- Barre d'actions groupées ---------- */}
           {selected.length > 0 && (
             <s-section>
@@ -572,16 +583,16 @@ export default function BundleList() {
                   />
                 </s-table-header>
                 <s-table-header listSlot="primary">Bundle</s-table-header>
-                <s-table-header>Produits inclus</s-table-header>
+                <s-table-header>Composition</s-table-header>
                 <s-table-header format="currency">Prix</s-table-header>
-                <s-table-header>Répartition</s-table-header>
-                <s-table-header>Variantes</s-table-header>
                 <s-table-header listSlot="secondary">Statut</s-table-header>
               </s-table-header-row>
               <s-table-body>
                 {filtered.map((b) => {
                   const st = STATUS_LABEL[b.status] ?? { label: b.status, tone: "critical" as const };
                   const d = draftOf(b);
+                  const saving = b.normalCents > b.priceCents ? b.normalCents - b.priceCents : 0;
+                  const shown = b.components.slice(0, 3);
                   return (
                     <s-table-row key={b.id}>
                       <s-table-cell>
@@ -591,6 +602,8 @@ export default function BundleList() {
                           onChecked={(on) => toggle(b.id, on)}
                         />
                       </s-table-cell>
+
+                      {/* Bundle : image + nom + infos */}
                       <s-table-cell>
                         {quickMode ? (
                           <Field
@@ -600,17 +613,58 @@ export default function BundleList() {
                             onValue={(v) => setDraft(b, { title: v })}
                           />
                         ) : (
-                          <s-stack direction="inline" gap="small" alignItems="center">
-                            <s-thumbnail src={b.imageUrl ?? undefined} alt={b.title} size="small-200" />
-                            <s-link href={`/app/bundles/${b.id}`}>{b.title}</s-link>
-                          </s-stack>
+                          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 220 }}>
+                            <s-thumbnail src={b.imageUrl ?? undefined} alt={b.title} size="small" />
+                            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                              <s-link href={`/app/bundles/${b.id}`}>
+                                <span style={{ fontWeight: 600 }}>{b.title}</span>
+                              </s-link>
+                              <span style={{ color: "#616161", fontSize: 12 }}>
+                                {b.components.length} produit{b.components.length > 1 ? "s" : ""} ·{" "}
+                                {b.variantCount} variante{b.variantCount > 1 ? "s" : ""} · Répartition{" "}
+                                {MODE_LABEL[b.priceMode]?.toLowerCase() ?? b.priceMode}
+                              </span>
+                            </div>
+                          </div>
                         )}
                       </s-table-cell>
+
+                      {/* Composition : une ligne par produit */}
                       <s-table-cell>
-                        {b.components
-                          .map((c) => `${c.quantity > 1 ? `${c.quantity} × ` : ""}${c.title} (${c.amount} €)`)
-                          .join(", ")}
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 260 }}>
+                          {shown.map((c, i) => (
+                            <div key={c.productId} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <ShareDot index={i} />
+                              <s-thumbnail src={c.imageUrl ?? undefined} alt={c.title} size="small-200" />
+                              <span
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  maxWidth: 260,
+                                }}
+                                title={c.title}
+                              >
+                                {c.quantity > 1 && <strong>{c.quantity} × </strong>}
+                                {c.title}
+                              </span>
+                              <span style={{ color: "#616161", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                {formatEuros(c.amountCents)}
+                              </span>
+                            </div>
+                          ))}
+                          {b.components.length > 3 && (
+                            <span style={{ color: "#616161", fontSize: 12 }}>
+                              + {b.components.length - 3} autre{b.components.length - 3 > 1 ? "s" : ""} produit
+                              {b.components.length - 3 > 1 ? "s" : ""}
+                            </span>
+                          )}
+                        </div>
                       </s-table-cell>
+
+                      {/* Prix + économie */}
                       <s-table-cell>
                         {quickMode ? (
                           <Field
@@ -622,13 +676,24 @@ export default function BundleList() {
                             onValue={(v) => setDraft(b, { price: sanitizeDecimal(v) })}
                           />
                         ) : (
-                          <>
-                            {b.price} €{b.compareAtPrice ? ` (barré ${b.compareAtPrice} €)` : ""}
-                          </>
+                          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                            <span style={{ fontWeight: 600, fontSize: 14, whiteSpace: "nowrap" }}>
+                              {formatEuros(b.priceCents)}
+                            </span>
+                            {saving > 0 && (
+                              <>
+                                <span style={{ color: "#616161", fontSize: 12, whiteSpace: "nowrap" }}>
+                                  au lieu de <s>{formatEuros(b.normalCents)}</s>
+                                </span>
+                                <s-badge tone="success">
+                                  −{Math.round((saving / b.normalCents) * 100)} % pour le client
+                                </s-badge>
+                              </>
+                            )}
+                          </div>
                         )}
                       </s-table-cell>
-                      <s-table-cell>{MODE_LABEL[b.priceMode] ?? b.priceMode}</s-table-cell>
-                      <s-table-cell>{b.variantCount}</s-table-cell>
+
                       <s-table-cell>
                         {b.productMissing ? (
                           <s-badge tone="critical">Produit supprimé</s-badge>
@@ -662,24 +727,74 @@ export default function BundleList() {
 
           {/* ---------- Historique ---------- */}
           {history.length > 0 && (
-            <s-section heading="Historique des modifications">
-              <s-unordered-list>
-                {history.map((h) => (
-                  <s-list-item key={h.groupId}>
-                    {new Date(h.createdAt).toLocaleString("fr-FR", {
-                      dateStyle: "short",
-                      timeStyle: "short",
-                    })}{" "}
-                    : {h.label}
-                    {h.undone ? " (annulé)" : ""}
-                  </s-list-item>
+            <s-section>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: 8,
+                }}
+              >
+                <s-heading>Historique</s-heading>
+                {lastAction && (
+                  <s-button icon="undo" onClick={undo} {...(isBusy ? { disabled: true } : {})}>
+                    Annuler la dernière action
+                  </s-button>
+                )}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                {history.map((h, i) => (
+                  <div
+                    key={h.groupId}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 12,
+                      padding: "8px 0",
+                      borderTop: i === 0 ? "none" : "1px solid #EBEBEB",
+                      opacity: h.undone ? 0.55 : 1,
+                    }}
+                  >
+                    <span style={{ color: "#616161", fontSize: 12, width: 110, flexShrink: 0 }}>
+                      {fmtDate(h.createdAt)}
+                    </span>
+                    <span style={{ flex: 1 }}>{h.label}</span>
+                    {h.count > 1 && <s-badge>{h.count} bundles</s-badge>}
+                    {h.undone && <s-badge tone="neutral">Annulé</s-badge>}
+                  </div>
                 ))}
-              </s-unordered-list>
+              </div>
             </s-section>
           )}
         </>
       )}
     </s-page>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: "success" | "critical";
+}) {
+  const color = tone === "success" ? "#29845A" : tone === "critical" ? "#C9372C" : "#303030";
+  return (
+    <div
+      style={{
+        background: "#FFFFFF",
+        borderRadius: 12,
+        padding: "14px 16px",
+        boxShadow: "0 1px 0 rgba(26,26,26,0.07), inset 0 0 0 1px rgba(26,26,26,0.08)",
+      }}
+    >
+      <div style={{ color: "#616161", fontSize: 12, marginBottom: 4 }}>{label}</div>
+      <div style={{ color, fontSize: 24, fontWeight: 650, lineHeight: "28px" }}>{value}</div>
+    </div>
   );
 }
 

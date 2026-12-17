@@ -17,10 +17,13 @@ import {
   centsToString,
   computeAllocation,
   toCents,
+  formatEuros,
+  normalPriceCents,
   type ComponentInput,
   type PriceMode,
 } from "../lib/bundle-pricing";
 import { Field } from "../components/Field";
+import { ShareBar, ShareDot } from "../components/ShareBar";
 
 const EMPTY_FORM: BundleFormData = {
   title: "",
@@ -183,6 +186,7 @@ export default function BundleEditor() {
           return {
             productId: p.id,
             productTitle: p.title,
+            imageUrl: p.images?.[0]?.originalSrc ?? previous?.imageUrl ?? null,
             quantity: previous?.quantity ?? 1,
             variants,
             value: previous?.value ?? "",
@@ -197,6 +201,7 @@ export default function BundleEditor() {
     [form.priceMode, priceCents, form.components],
   );
   const pack = useMemo(() => buildPackVariants(form.components), [form.components]);
+  const normalCents = useMemo(() => normalPriceCents(form.components), [form.components]);
 
   // Remplit automatiquement les montants au prorata (point de départ pratique).
   const fillProrata = () => {
@@ -356,108 +361,137 @@ export default function BundleEditor() {
       <s-section heading="Produits du bundle">
         <s-stack gap="base">
           {form.components.length === 0 && (
-            <s-paragraph>
-              Aucun produit pour l’instant. Clique sur « Choisir les produits » : tu peux chercher,
-              filtrer et choisir les variantes incluses (par exemple toutes les tailles).
-            </s-paragraph>
-          )}
-
-          {form.components.map((c, index) => (
-            <s-box key={c.productId} padding="base" border="base" borderRadius="base">
-              <s-stack gap="small-200">
-                <s-stack direction="inline" justifyContent="space-between" alignItems="center">
-                  <s-heading>{c.productTitle}</s-heading>
-                  <s-button-group>
-                    <s-button
-                      slot="secondary-actions"
-                      variant="tertiary"
-                      icon="arrow-up"
-                      accessibilityLabel="Monter"
-                      onClick={() => moveComponent(index, -1)}
-                    />
-                    <s-button
-                      slot="secondary-actions"
-                      variant="tertiary"
-                      icon="arrow-down"
-                      accessibilityLabel="Descendre"
-                      onClick={() => moveComponent(index, 1)}
-                    />
-                    <s-button
-                      slot="secondary-actions"
-                      variant="tertiary"
-                      tone="critical"
-                      icon="delete"
-                      accessibilityLabel="Retirer"
-                      onClick={() => removeComponent(index)}
-                    />
-                  </s-button-group>
-                </s-stack>
-                <s-stack direction="inline" gap="small-200">
-                  {c.variants.map((v) => (
-                    <s-badge key={v.id}>{v.title === "Default Title" ? "Variante unique" : v.title}</s-badge>
-                  ))}
-                </s-stack>
-                <s-grid gridTemplateColumns="1fr 1fr" gap="base">
-                  <Field
-                    tag="s-number-field"
-                    label="Quantité"
-                    min={1}
-                    step={1}
-                    value={String(c.quantity)}
-                    onValue={(v) => setComponent(index, { quantity: Math.max(1, Math.floor(Number(v) || 1)) })}
-                  />
-                  {form.priceMode !== "auto" ? (
-                    <Field
-                      tag="s-text-field"
-                      label={form.priceMode === "percent" ? "Part du prix (%)" : "Part du prix (€, quantité incluse)"}
-                      suffix={form.priceMode === "percent" ? "%" : "€"}
-                      decimal
-                      placeholder="0"
-                      value={c.value}
-                      details={
-                        form.priceMode === "percent" && allocation.amounts[index] !== undefined
-                          ? `≈ ${centsToString(allocation.amounts[index])} €`
-                          : undefined
-                      }
-                      onValue={(v) => setComponent(index, { value: v })}
-                    />
-                  ) : (
-                    <s-text>
-                      Part calculée :{" "}
-                      {allocation.amounts[index] !== undefined
-                        ? `${centsToString(allocation.amounts[index])} €`
-                        : "—"}
-                    </s-text>
-                  )}
-                </s-grid>
+            <s-box padding="large" border="base" borderRadius="base" background="subdued">
+              <s-stack gap="small" alignItems="center">
+                <s-icon type="product" />
+                <s-text type="strong">Aucun produit pour l’instant</s-text>
+                <s-text color="subdued">
+                  Choisis les produits du pack : tu peux chercher, filtrer et choisir les variantes
+                  incluses (par exemple toutes les tailles).
+                </s-text>
+                <s-button variant="primary" icon="product" onClick={pickProducts}>
+                  Choisir les produits
+                </s-button>
               </s-stack>
             </s-box>
-          ))}
+          )}
 
-          <s-stack direction="inline" gap="base">
-            <s-button onClick={pickProducts} icon="product">
-              Choisir les produits
-            </s-button>
-          </s-stack>
+          {form.components.map((c, index) => {
+            const amount = allocation.amounts[index];
+            const hasAmount = amount !== undefined && Number.isFinite(amount);
+            const share = hasAmount && priceCents > 0 ? Math.round((amount / priceCents) * 1000) / 10 : null;
+            const unitNormal = toCents(c.variants[0]?.price ?? "0");
+            return (
+              <s-box key={c.productId} padding="base" border="base" borderRadius="large">
+                <s-stack gap="base">
+                  <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
+                    <s-stack direction="inline" gap="base" alignItems="center">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <ShareDot index={index} />
+                        <s-thumbnail src={c.imageUrl ?? undefined} alt={c.productTitle} size="small" />
+                      </div>
+                      <s-stack gap="small-300">
+                        <s-text type="strong">{c.productTitle}</s-text>
+                        <s-text color="subdued">
+                          Prix normal : {formatEuros(unitNormal)}
+                          {c.quantity > 1 ? ` × ${c.quantity} = ${formatEuros(unitNormal * c.quantity)}` : ""}
+                        </s-text>
+                      </s-stack>
+                    </s-stack>
+                    <s-button-group>
+                      <s-button
+                        slot="secondary-actions"
+                        variant="tertiary"
+                        icon="arrow-up"
+                        accessibilityLabel="Monter"
+                        onClick={() => moveComponent(index, -1)}
+                      />
+                      <s-button
+                        slot="secondary-actions"
+                        variant="tertiary"
+                        icon="arrow-down"
+                        accessibilityLabel="Descendre"
+                        onClick={() => moveComponent(index, 1)}
+                      />
+                      <s-button
+                        slot="secondary-actions"
+                        variant="tertiary"
+                        tone="critical"
+                        icon="delete"
+                        accessibilityLabel="Retirer"
+                        onClick={() => removeComponent(index)}
+                      />
+                    </s-button-group>
+                  </s-stack>
 
-          {pack.error ? (
-            <s-banner tone="critical">{pack.error}</s-banner>
-          ) : (
-            form.components.length > 0 && (
-              <s-text color="subdued">
-                Le pack aura {pack.variants.length} variante{pack.variants.length > 1 ? "s" : ""}
-                {pack.options.length && pack.options[0].name !== "Title"
-                  ? ` (options : ${pack.options.map((o) => o.name).join(", ")})`
-                  : ""}
-                .
-              </s-text>
-            )
+                  <s-stack direction="inline" gap="small-200">
+                    {c.variants.map((v) => (
+                      <s-badge key={v.id}>{v.title === "Default Title" ? "Variante unique" : v.title}</s-badge>
+                    ))}
+                  </s-stack>
+
+                  <s-grid gridTemplateColumns="1fr 2fr 1.5fr" gap="base" alignItems="end">
+                    <Field
+                      tag="s-number-field"
+                      label="Quantité"
+                      min={1}
+                      step={1}
+                      value={String(c.quantity)}
+                      onValue={(v) => setComponent(index, { quantity: Math.max(1, Math.floor(Number(v) || 1)) })}
+                    />
+                    {form.priceMode !== "auto" ? (
+                      <Field
+                        tag="s-text-field"
+                        decimal
+                        label={form.priceMode === "percent" ? "Part du prix (%)" : "Part du prix (€, quantité incluse)"}
+                        suffix={form.priceMode === "percent" ? "%" : "€"}
+                        placeholder="0"
+                        value={c.value}
+                        onValue={(v) => setComponent(index, { value: v })}
+                      />
+                    ) : (
+                      <s-stack gap="small-300">
+                        <s-text color="subdued">Part calculée automatiquement</s-text>
+                        <s-text type="strong">{hasAmount ? formatEuros(amount) : "—"}</s-text>
+                      </s-stack>
+                    )}
+                    <s-box padding="small" background="subdued" borderRadius="base">
+                      <s-stack gap="small-300">
+                        <s-text color="subdued">Au panier</s-text>
+                        <s-text type="strong">
+                          {hasAmount ? `${formatEuros(amount / c.quantity)} / unité` : "—"}
+                        </s-text>
+                        <s-text color="subdued">{share !== null ? `${share} % du pack` : ""}</s-text>
+                      </s-stack>
+                    </s-box>
+                  </s-grid>
+                </s-stack>
+              </s-box>
+            );
+          })}
+
+          {form.components.length > 0 && (
+            <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
+              <s-button onClick={pickProducts} icon="plus">
+                Ajouter / modifier les produits
+              </s-button>
+              {pack.error ? (
+                <s-badge tone="critical">{pack.error}</s-badge>
+              ) : (
+                <s-text color="subdued">
+                  Le pack aura {pack.variants.length} variante{pack.variants.length > 1 ? "s" : ""}
+                  {pack.options.length && pack.options[0].name !== "Title"
+                    ? ` (options : ${pack.options.map((o) => o.name).join(", ")})`
+                    : ""}
+                </s-text>
+              )}
+            </s-stack>
           )}
         </s-stack>
       </s-section>
 
       {/* ---------- Répartition du prix ---------- */}
-      <s-section heading="Répartition du prix entre les produits">
+      <s-section heading="Répartition du prix">
         <s-stack gap="base">
           <Field
             tag="s-select"
@@ -470,18 +504,59 @@ export default function BundleEditor() {
             <s-option value="auto">Automatique (au prorata du prix des produits)</s-option>
           </Field>
 
-          {form.priceMode !== "auto" && form.components.length > 0 && (
-            <s-stack direction="inline" gap="base" alignItems="center">
-              <s-badge tone={allocation.ok ? "success" : "critical"}>
-                {allocation.ok ? "Répartition complète" : `Reste à répartir : ${remainingLabel}`}
-              </s-badge>
-              <s-button variant="tertiary" onClick={fillProrata}>
-                Pré-remplir au prorata
-              </s-button>
-            </s-stack>
-          )}
-          {!allocation.ok && allocation.error && form.components.length > 0 && (
-            <s-text tone="critical">{allocation.error}</s-text>
+          {form.components.length > 0 && (
+            <>
+              <ShareBar
+                parts={form.components.map((c, i) => ({
+                  label: c.productTitle,
+                  cents: Number.isFinite(allocation.amounts[i]) ? allocation.amounts[i] : 0,
+                }))}
+              />
+              <s-stack direction="inline" gap="base">
+                {form.components.map((c, i) => (
+                  <div key={c.productId} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <ShareDot index={i} />
+                    <s-text>
+                      {c.productTitle} :{" "}
+                      {Number.isFinite(allocation.amounts[i]) ? formatEuros(allocation.amounts[i]) : "—"}
+                    </s-text>
+                  </div>
+                ))}
+              </s-stack>
+
+              <s-grid gridTemplateColumns="repeat(4, 1fr)" gap="base">
+                <SummaryTile label="Prix du pack" value={formatEuros(priceCents)} />
+                <SummaryTile
+                  label="Réparti"
+                  value={formatEuros(allocation.amounts.reduce((sum, a) => sum + (Number.isFinite(a) ? a : 0), 0))}
+                />
+                <SummaryTile
+                  label="Reste à répartir"
+                  value={form.priceMode === "auto" ? "0,00 €" : remainingLabel}
+                  tone={allocation.ok ? "success" : "critical"}
+                />
+                <SummaryTile
+                  label="Économie client"
+                  value={
+                    normalCents > priceCents && priceCents > 0
+                      ? `${formatEuros(normalCents - priceCents)} (−${Math.round(((normalCents - priceCents) / normalCents) * 100)} %)`
+                      : "—"
+                  }
+                  details={normalCents > 0 ? `Prix normal ${formatEuros(normalCents)}` : undefined}
+                />
+              </s-grid>
+
+              <s-stack direction="inline" gap="base" alignItems="center">
+                <s-badge tone={allocation.ok ? "success" : "critical"} icon={allocation.ok ? "check" : "alert-triangle"}>
+                  {allocation.ok ? "Répartition complète" : allocation.error ?? "Répartition incomplète"}
+                </s-badge>
+                {form.priceMode !== "auto" && (
+                  <s-button variant="tertiary" onClick={fillProrata}>
+                    Pré-remplir au prorata
+                  </s-button>
+                )}
+              </s-stack>
+            </>
           )}
           <s-text color="subdued">
             Au panier et dans les commandes, le pack est remplacé par ses produits, chacun avec la
@@ -545,6 +620,30 @@ export default function BundleEditor() {
         </s-stack>
       </s-section>
     </s-page>
+  );
+}
+
+function SummaryTile({
+  label,
+  value,
+  details,
+  tone,
+}: {
+  label: string;
+  value: string;
+  details?: string;
+  tone?: "success" | "critical";
+}) {
+  return (
+    <s-box padding="base" background="subdued" borderRadius="base">
+      <s-stack gap="small-300">
+        <s-text color="subdued">{label}</s-text>
+        <s-text type="strong" {...(tone ? { tone } : {})}>
+          {value}
+        </s-text>
+        {details && <s-text color="subdued">{details}</s-text>}
+      </s-stack>
+    </s-box>
   );
 }
 
