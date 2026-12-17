@@ -7,15 +7,7 @@ embedded = true
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products,write_inventory,read_locations,read_orders,write_cart_transforms,write_metaobjects,write_metaobject_definitions"
-
-[product.metafields.app.demo_info]
-type = "single_line_text_field"
-name = "Demo Source Info"
-description = "Tracks products created by the Shopify app template for development"
-
-  [product.metafields.app.demo_info.access]
-  admin = "merchant_read_write"
+scopes = "write_products,write_inventory,read_locations,read_orders,write_cart_transforms"
 
 [product.metafields.app.bundle_composition]
 type = "multi_line_text_field"
@@ -24,22 +16,6 @@ description = "Produits inclus et part du prix de chacun (géré par BOBW Bundle
 
   [product.metafields.app.bundle_composition.access]
   admin = "merchant_read"
-
-[metaobjects.app.example]
-name = "Example"
-description = "An example metaobject definition created by this template"
-
-  [metaobjects.app.example.access]
-  admin = "merchant_read_write"
-
-[metaobjects.app.example.fields.title]
-name = "Title"
-type = "single_line_text_field"
-required = true
-
-[metaobjects.app.example.fields.description]
-name = "Description"
-type = "multi_line_text_field"
 
 [webhooks]
 api_version = "2027-01"
@@ -65,6 +41,11 @@ api_version = "2027-01"
   [[webhooks.subscriptions]]
   uri = "/webhooks/inventory_levels/update"
   topics = [ "inventory_levels/update" ]
+
+  # Webhooks RGPD obligatoires pour l'App Store
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/compliance"
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
 
 [auth]
 redirect_urls = [ "https://example.com/api/auth" ]
