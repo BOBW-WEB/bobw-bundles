@@ -39,7 +39,15 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const cartTransform = await ensureCartTransform(admin);
 
   if (params.id === "new") {
-    return { bundleId: null, form: EMPTY_FORM, productId: null, productMissing: false, cartTransform };
+    return {
+      bundleId: null,
+      form: EMPTY_FORM,
+      productId: null,
+      productMissing: false,
+      priceSynced: false,
+      mixedPrices: false,
+      cartTransform,
+    };
   }
   const id = Number(params.id);
   const result = Number.isInteger(id) ? await loadBundleForm(admin, session.shop, id) : null;
@@ -50,6 +58,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     form: result.form,
     productId: result.bundle.productId,
     productMissing: result.productMissing,
+    priceSynced: result.priceSynced,
+    mixedPrices: result.mixedPrices,
     cartTransform,
   };
 };
@@ -80,7 +90,7 @@ type ActionResult = { ok: boolean; bundleId?: number; errors?: string[]; deleted
 
 export default function BundleEditor() {
   const loaderData = useLoaderData<typeof loader>();
-  const { bundleId, productId, productMissing, cartTransform } = loaderData;
+  const { bundleId, productId, productMissing, priceSynced, mixedPrices, cartTransform } = loaderData;
   const shopify = useAppBridge();
   const navigate = useNavigate();
   const fetcher = useFetcher<ActionResult>();
@@ -249,6 +259,22 @@ export default function BundleEditor() {
         <s-banner tone="critical" heading="Produit pack introuvable">
           <s-paragraph>
             Le produit pack a été supprimé dans Shopify. Enregistre pour le recréer.
+          </s-paragraph>
+        </s-banner>
+      )}
+      {priceSynced && (
+        <s-banner tone="info" heading="Prix mis à jour depuis Shopify">
+          <s-paragraph>
+            Le prix a été modifié dans la fiche produit Shopify. L’app l’a repris et a recalculé
+            la part de chaque produit au prorata. Vérifie la répartition ci-dessous.
+          </s-paragraph>
+        </s-banner>
+      )}
+      {mixedPrices && (
+        <s-banner tone="warning" heading="Les variantes du pack n’ont pas toutes le même prix">
+          <s-paragraph>
+            Dans Shopify, le prix a été changé sur une seule variante. En enregistrant ici, toutes
+            les variantes reprendront le prix du pack ci-contre.
           </s-paragraph>
         </s-banner>
       )}

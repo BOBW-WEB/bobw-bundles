@@ -5,6 +5,7 @@ import {
   buildPackVariants,
   centsToString,
   computeAllocation,
+  splitByWeights,
   toCents,
   toNumber,
   type BundleMetafield,
@@ -252,6 +253,8 @@ export async function saveBundle(
 
 /** Données du formulaire pour un bundle existant (produit Shopify + base de données). */
 export async function loadBundleForm(admin: Admin, shop: string, bundleId: number) {
+  // Récupère d'abord un éventuel changement de prix fait dans la fiche produit Shopify.
+  const sync = await syncPriceFromShopify(admin, shop, bundleId);
   const bundle = await prisma.bundle.findFirst({
     where: { id: bundleId, shop },
     include: { components: { orderBy: { position: "asc" } } },
@@ -304,11 +307,37 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
     })),
   };
 
-  return { bundle, form, productMissing: !product };
+  return { bundle, form, productMissing: !product, priceSynced: sync.changed, mixedPrices: sync.mixedPrices };
 }
 
 /** Liste des bundles de la boutique, avec les infos à jour du produit Shopify. */
 export async function listBundles(admin: Admin, shop: string) {
+  // Prix modifiés dans Shopify depuis le dernier passage : on les récupère d'abord.
+  const known = await prisma.bundle.findMany({ where: { shop } });
+  if (known.length > 0) {
+    const prices = await gql<{
+      nodes: ({ id: string; variants: { nodes: { price: string; compareAtPrice: string | null }[] } } | null)[];
+    }>(
+      admin,
+      `#graphql
+      query BundleListPrices($ids: [ID!]!) {
+        nodes(ids: $ids) {
+          ... on Product { id variants(first: 1) { nodes { price compareAtPrice } } }
+        }
+      }`,
+      { ids: known.map((b) => b.productId) },
+    );
+    for (const b of known) {
+      const node = prices.nodes.find((n) => n && n.id === b.productId);
+      const v = node?.variants?.nodes[0];
+      if (!v) continue;
+      const compareAt = v.compareAtPrice ? toCents(v.compareAtPrice) : null;
+      if (toCents(v.price) !== b.priceCents || (compareAt || null) !== (b.compareAtCents || null)) {
+        await syncPriceFromShopify(admin, shop, b.id);
+      }
+    }
+  }
+
   const bundles = await prisma.bundle.findMany({
     where: { shop },
     include: { components: { orderBy: { position: "asc" } } },
@@ -434,4 +463,110 @@ export async function ensureCartTransform(admin: Admin) {
   } catch (error) {
     return { active: false as const, error: (error as Error).message };
   }
+}
+
+/**
+ * Synchronisation Shopify -> app : si le prix (ou le prix barré) a été modifié
+ * dans la fiche produit Shopify, on met à jour l'app.
+ * Les parts de chaque produit sont recalculées au prorata (ou selon les % en mode %),
+ * et le metafield lu par la fonction du panier est mis à jour.
+ * Renvoie aussi `mixedPrices` si les variantes du pack n'ont pas toutes le même prix.
+ */
+export async function syncPriceFromShopify(admin: Admin, shop: string, bundleId: number) {
+  const bundle = await prisma.bundle.findFirst({
+    where: { id: bundleId, shop },
+    include: { components: { orderBy: { position: "asc" } } },
+  });
+  if (!bundle) return { changed: false, mixedPrices: false };
+
+  const data = await gql<{
+    product: {
+      variants: {
+        nodes: {
+          id: string;
+          price: string;
+          compareAtPrice: string | null;
+          bundle: { jsonValue: BundleMetafield | null } | null;
+        }[];
+      };
+    } | null;
+  }>(
+    admin,
+    `#graphql
+    query BundlePrices($id: ID!) {
+      product(id: $id) {
+        variants(first: 250) {
+          nodes {
+            id price compareAtPrice
+            bundle: metafield(namespace: "$app", key: "bundle") { jsonValue }
+          }
+        }
+      }
+    }`,
+    { id: bundle.productId },
+  );
+  const variants = data.product?.variants.nodes ?? [];
+  if (variants.length === 0) return { changed: false, mixedPrices: false };
+
+  const shopifyPrice = toCents(variants[0].price);
+  const shopifyCompareAt = variants[0].compareAtPrice ? toCents(variants[0].compareAtPrice) : null;
+  const mixedPrices = variants.some((v) => toCents(v.price) !== shopifyPrice);
+
+  const priceChanged = Number.isFinite(shopifyPrice) && shopifyPrice > 0 && shopifyPrice !== bundle.priceCents;
+  const compareAtChanged = (shopifyCompareAt || null) !== (bundle.compareAtCents || null);
+  if (!priceChanged && !compareAtChanged) return { changed: false, mixedPrices };
+
+  // Nouvelles parts : selon les % (mode %) ou au prorata des anciennes parts.
+  const quantities = bundle.components.map((c) => c.quantity);
+  const weights =
+    bundle.priceMode === "percent"
+      ? bundle.components.map((c) => c.percent ?? 0)
+      : bundle.components.map((c) => c.amountCents);
+  const amounts = priceChanged
+    ? splitByWeights(shopifyPrice, weights, quantities)
+    : bundle.components.map((c) => c.amountCents);
+  const newPrice = priceChanged ? shopifyPrice : bundle.priceCents;
+
+  await prisma.$transaction([
+    prisma.bundle.update({
+      where: { id: bundle.id },
+      data: { priceCents: newPrice, compareAtCents: shopifyCompareAt || null },
+    }),
+    ...bundle.components.map((c, i) =>
+      prisma.bundleComponent.update({ where: { id: c.id }, data: { amountCents: amounts[i] } }),
+    ),
+  ]);
+
+  if (priceChanged) {
+    // Met à jour la composition lue par la fonction du panier (25 variantes par appel).
+    const metafields = variants
+      .filter((v) => v.bundle?.jsonValue?.components?.length)
+      .map((v) => {
+        const current = v.bundle!.jsonValue!;
+        const value: BundleMetafield = {
+          v: 1,
+          price: newPrice,
+          components: current.components.map((c, i) => ({ ...c, amount: amounts[i] ?? c.amount })),
+        };
+        return {
+          ownerId: v.id,
+          namespace: METAFIELD_NAMESPACE,
+          key: METAFIELD_KEY,
+          type: "json",
+          value: JSON.stringify(value),
+        };
+      });
+    for (let i = 0; i < metafields.length; i += 25) {
+      await gql(
+        admin,
+        `#graphql
+        mutation UpdateBundleMetafields($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) { userErrors { message } }
+        }`,
+        { metafields: metafields.slice(i, i + 25) },
+      );
+    }
+  }
+
+  return { changed: true, mixedPrices };
 }
