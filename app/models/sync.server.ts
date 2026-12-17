@@ -4,6 +4,7 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import prisma from "../db.server";
 import { loadBundleForm, saveBundle } from "./bundle.server";
+import { refreshAllPacks, refreshPacksContaining } from "./inventory.server";
 import { buildPackVariants, type ComponentVariant } from "../lib/bundle-pricing";
 
 type Admin = AdminApiContext;
@@ -188,6 +189,13 @@ export async function syncProductChanges(admin: Admin, shop: string, productId: 
     }
   }
 
+  // Le stock des packs suit celui du produit (variantes ajoutées/supprimées, etc.)
+  try {
+    await refreshPacksContaining(admin, shop, productId);
+  } catch (error) {
+    console.error("[BOBW] stock après synchro :", error);
+  }
+
   return { bundles: bundles.length, changes };
 }
 
@@ -206,6 +214,7 @@ export async function syncAll(admin: Admin, shop: string) {
       await log(shop, null, "error", `Erreur de synchro (${id}) : ${(error as Error).message}`, true);
     }
   }
+  await refreshAllPacks(admin, shop);
   return { products: productIds.length, changes };
 }
 

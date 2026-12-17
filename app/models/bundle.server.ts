@@ -1,6 +1,7 @@
 // Logique serveur des bundles : enregistrement dans Shopify + base de données.
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import prisma from "../db.server";
+import { refreshPackInventory } from "./inventory.server";
 import {
   buildPackVariants,
   centsToString,
@@ -261,8 +262,8 @@ export async function saveBundle(
       compareAtPrice: compareAtCents ? centsToString(compareAtCents) : null,
       // Le pack ne se vend qu'avec ses composants (sécurité si la fonction ne tourne pas).
       requiresComponents: true,
-      // Le stock est celui des composants (vérifié au checkout), pas celui du pack.
-      inventoryItem: { tracked: false, ...(sku ? { sku } : {}) },
+      // Le stock du pack est recalculé juste après (produit le moins disponible).
+      ...(sku ? { inventoryItem: { sku } } : {}),
       metafields: [
         {
           namespace: METAFIELD_NAMESPACE,
@@ -382,6 +383,13 @@ export async function saveBundle(
       data: { ...bundleData, components: { create: componentRows } },
     });
   });
+
+  // Stock du pack sur la boutique (épuisé si un produit manque).
+  try {
+    await refreshPackInventory(admin, product.id);
+  } catch (error) {
+    console.error("[BOBW] stock du pack :", error);
+  }
 
   if (before && existing) {
     await prisma.bundleHistory.create({
