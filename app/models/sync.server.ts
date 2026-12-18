@@ -4,8 +4,8 @@
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import prisma from "../db.server";
 import { loadBundleForm, saveBundle } from "./bundle.server";
-import { refreshAllPacks, refreshPacksContaining } from "./inventory.server";
-import { buildPackVariants, type ComponentVariant } from "../lib/bundle-pricing";
+import { componentUsesProduct, refreshAllPacks, refreshPacksContaining } from "./inventory.server";
+import { buildPackVariants, choiceVariantTitle, type ComponentVariant } from "../lib/bundle-pricing";
 
 type Admin = AdminApiContext;
 
@@ -77,8 +77,8 @@ async function flagBundle(
  */
 export async function syncProductChanges(admin: Admin, shop: string, productId: string) {
   const bundles = await prisma.bundle.findMany({
-    where: { shop, components: { some: { productId } } },
-    include: { components: true },
+    where: { shop, components: { some: componentUsesProduct(productId) } },
+    include: { components: { orderBy: { position: "asc" } } },
   });
   if (bundles.length === 0) return { bundles: 0, changes: 0 };
 
@@ -86,7 +86,16 @@ export async function syncProductChanges(admin: Admin, shop: string, productId: 
   let changes = 0;
 
   for (const bundle of bundles) {
-    const component = bundle.components.find((c) => c.productId === productId)!;
+    // « Choix au client » qui contiennent ce produit
+    const choiceIndexes = bundle.components
+      .map((c, i) => (c.isChoice && c.productIds.includes(`,${productId},`) ? i : -1))
+      .filter((i) => i !== -1);
+    if (choiceIndexes.length > 0) {
+      changes += await syncChoice(admin, shop, bundle, choiceIndexes, productId, product);
+    }
+
+    const component = bundle.components.find((c) => !c.isChoice && c.productId === productId);
+    if (!component) continue;
 
     // Produit supprimé
     if (!product) {
@@ -167,7 +176,7 @@ export async function syncProductChanges(admin: Admin, shop: string, productId: 
     if (!loaded) continue;
     const form = loaded.form;
     form.components = form.components.map((c) =>
-      c.productId === productId ? { ...c, productTitle: product.title, variants: kept } : c,
+      !c.choice && c.productId === productId ? { ...c, productTitle: product.title, variants: kept } : c,
     );
     const pack = buildPackVariants(form.components);
     if (pack.error) {
@@ -199,13 +208,98 @@ export async function syncProductChanges(admin: Admin, shop: string, productId: 
   return { bundles: bundles.length, changes };
 }
 
+/**
+ * « Choix au client » : un produit du choix a changé.
+ * Supprimé, archivé ou en brouillon : il est retiré du choix (le bundle passe en brouillon seulement si le choix devient vide).
+ * Variante supprimée : retirée. Produit ou variante renommé : le nom de la possibilité suit.
+ * Les nouvelles variantes ne sont jamais ajoutées automatiquement à un choix.
+ */
+async function syncChoice(
+  admin: Admin,
+  shop: string,
+  bundle: { id: number; title: string; productId: string; status: string; alert: string | null },
+  choiceIndexes: number[],
+  productId: string,
+  product: ShopifyProduct | null,
+) {
+  const loaded = await loadBundleForm(admin, shop, bundle.id);
+  if (!loaded) return 0;
+  const form = loaded.form;
+  const messages: string[] = [];
+  let needsAction = false;
+  const available = product && (product.status === "ACTIVE" || product.status === "UNLISTED");
+  const now = new Map((product?.variants.nodes ?? []).map((v) => [v.id, v]));
+
+  for (const index of choiceIndexes) {
+    const choice = form.components[index];
+    if (!choice?.choice) continue;
+    const kept: ComponentVariant[] = [];
+    for (const v of choice.variants) {
+      if ((v.productId ?? choice.productId) !== productId) {
+        kept.push(v);
+        continue;
+      }
+      if (!available) {
+        const why = !product ? "supprimé de Shopify" : product.status === "ARCHIVED" ? "archivé" : "en brouillon";
+        messages.push(`« ${v.title} » retiré du choix « ${choice.productTitle} » (produit ${why})`);
+        needsAction = true;
+        continue;
+      }
+      const current = now.get(v.id);
+      if (!current) {
+        messages.push(`« ${v.title} » retiré du choix « ${choice.productTitle} » (variante supprimée)`);
+        continue;
+      }
+      const title = choiceVariantTitle(product.title, current.title);
+      if (title !== v.title) messages.push(`« ${v.title} » renommé en « ${title} » dans « ${choice.productTitle} »`);
+      if (title !== v.title || current.price !== v.price || v.productTitle !== product.title) {
+        kept.push({ ...v, title, price: current.price, productTitle: product.title });
+      } else {
+        kept.push(v);
+      }
+    }
+    if (kept.length === 0) {
+      const msg = `Le choix « ${choice.productTitle} » n’a plus aucun produit. Le bundle est passé en brouillon : ajoute des produits au choix.`;
+      await flagBundle(admin, bundle, msg);
+      await log(shop, bundle, "variant-removed", msg, true);
+      return 1;
+    }
+    form.components[index] = { ...choice, productId: kept[0].productId ?? choice.productId, variants: kept };
+  }
+
+  if (messages.length === 0) {
+    // Seul le prix a pu changer : rien à enregistrer.
+    return 0;
+  }
+  const pack = buildPackVariants(form.components);
+  if (pack.error) {
+    await log(shop, bundle, "error", `Synchro impossible : ${pack.error}`, true);
+    return 0;
+  }
+  const result = await saveBundle(admin, shop, form, bundle.id, { label: `Synchro auto : ${messages.join(" ; ")}` });
+  if (!result.ok) {
+    await log(shop, bundle, "error", `Synchro impossible : ${result.errors.join(" ")}`, true);
+    return 0;
+  }
+  if (bundle.alert) await prisma.bundle.update({ where: { id: bundle.id }, data: { alert: bundle.alert } });
+  for (const m of messages) {
+    const kind = m.includes("renomm") ? "rename" : "variant-removed";
+    await log(shop, bundle, kind, m.charAt(0).toUpperCase() + m.slice(1) + ".", needsAction && !m.includes("renomm"));
+  }
+  return 1;
+}
+
 /** Synchronise tous les produits utilisés dans les bundles de la boutique. */
 export async function syncAll(admin: Admin, shop: string) {
   const components = await prisma.bundleComponent.findMany({
     where: { bundle: { shop } },
-    select: { productId: true },
+    select: { productId: true, isChoice: true, productIds: true },
   });
-  const productIds = [...new Set(components.map((c) => c.productId))];
+  const productIds = [
+    ...new Set(
+      components.flatMap((c) => (c.isChoice ? c.productIds.split(",").filter(Boolean) : [c.productId])),
+    ),
+  ];
   let changes = 0;
   for (const id of productIds) {
     try {

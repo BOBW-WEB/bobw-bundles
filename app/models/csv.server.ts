@@ -7,7 +7,7 @@ import {
   validateBundle,
   type BundleFormData,
 } from "./bundle.server";
-import { centsToString, type ComponentVariant, type PriceMode } from "../lib/bundle-pricing";
+import { centsToString, choiceVariantTitle, type ComponentVariant, type PriceMode } from "../lib/bundle-pricing";
 import type { CsvRow } from "../lib/csv";
 
 type Admin = AdminApiContext;
@@ -57,7 +57,8 @@ export async function exportBundles(admin: Admin, shop: string): Promise<CsvRow[
         sku: b.variantCount > 1 ? sku.replace(/-1$/, "") : sku,
         tags: (p?.tags ?? []).join(", "),
         nouvelles_variantes: b.includeNewVariants ? "oui" : "non",
-        produit_id: c.productId,
+        // « Choix au client » : tous les produits du choix, séparés par |
+        produit_id: c.isChoice ? c.productIds.split(",").filter(Boolean).join("|") : c.productId,
         produit: c.productTitle,
         quantite: String(c.quantity),
         variantes_ids: variants.map((v) => v.id).join("|"),
@@ -109,7 +110,8 @@ export async function importBundles(admin: Admin, shop: string, rows: CsvRow[], 
   }
 
   // Produits utilisés : titre + variantes actuelles
-  const productIds = [...new Set(rows.filter((r) => r.produit_id).map((r) => toProductGid(r.produit_id)))];
+  const splitIds = (v: string) => v.split("|").map((x) => x.trim()).filter(Boolean).map(toProductGid);
+  const productIds = [...new Set(rows.filter((r) => r.produit_id).flatMap((r) => splitIds(r.produit_id)))];
   const products = new Map<string, { title: string; variants: ComponentVariant[] }>();
   for (let i = 0; i < productIds.length; i += 250) {
     const response = await admin.graphql(
@@ -141,6 +143,39 @@ export async function importBundles(admin: Admin, shop: string, rows: CsvRow[], 
 
     const base = existing ? (await loadBundleForm(admin, shop, existing.id))?.form : null;
     const components = groupRows.map((row) => {
+      const ids = splitIds(row.produit_id ?? "");
+      // Plusieurs produits : « choix au client » (le client choisit UN produit parmi eux).
+      if (ids.length > 1) {
+        const wanted = row.variantes_ids ? row.variantes_ids.split("|").map((v) => toVariantGid(v)) : null;
+        const variants: ComponentVariant[] = [];
+        for (const id of ids) {
+          const product = products.get(id);
+          if (!product) {
+            errors.push(`Produit introuvable : ${id.split("/").pop()} (choix « ${row.produit || "sans nom"} »).`);
+            continue;
+          }
+          const list = wanted ? product.variants.filter((v) => wanted.includes(v.id)) : product.variants.slice(0, 1);
+          for (const v of list) {
+            variants.push({
+              id: v.id,
+              title: choiceVariantTitle(product.title, v.title),
+              price: String(v.price),
+              productId: id,
+              productTitle: product.title,
+            });
+          }
+        }
+        if (variants.length === 0) errors.push(`Aucun produit valide pour le choix « ${row.produit} ».`);
+        return {
+          productId: variants[0]?.productId ?? ids[0],
+          productTitle: row.produit || "Au choix",
+          quantity: Math.max(1, Math.floor(Number(row.quantite) || 1)),
+          variants,
+          value: row.part ?? "",
+          choice: true,
+          locked: base?.components.find((c) => c.choice && c.productTitle === row.produit)?.locked ?? false,
+        };
+      }
       const productId = toProductGid(row.produit_id);
       const product = products.get(productId);
       if (!product) {
@@ -158,7 +193,7 @@ export async function importBundles(admin: Admin, shop: string, rows: CsvRow[], 
         quantity: Math.max(1, Math.floor(Number(row.quantite) || 1)),
         variants: variants.map((v) => ({ id: v.id, title: v.title, price: String(v.price) })),
         value: row.part ?? "",
-        locked: base?.components.find((c) => c.productId === productId)?.locked ?? false,
+        locked: base?.components.find((c) => !c.choice && c.productId === productId)?.locked ?? false,
       };
     });
 

@@ -7,6 +7,9 @@ export type ComponentVariant = {
   id: string; // gid://shopify/ProductVariant/...
   title: string;
   price: string; // prix unitaire de la variante, ex. "25.00"
+  /** « Choix au client » : produit d'origine de la variante (les variantes viennent de plusieurs produits). */
+  productId?: string;
+  productTitle?: string;
 };
 
 export type ComponentInput = {
@@ -24,7 +27,29 @@ export type ComponentInput = {
    * ce montant ne bouge pas et les autres produits s'ajustent.
    */
   locked?: boolean;
+  /**
+   * « Choix au client » : le client choisit UN produit parmi plusieurs (ex. vinyle au choix).
+   * productTitle = nom du choix, variants = toutes les possibilités (de produits différents),
+   * productId = premier produit du choix.
+   */
+  choice?: boolean;
 };
+
+/** Tous les produits Shopify d'un composant (plusieurs pour un « choix au client »). */
+export function componentProductIds(c: { productId: string; choice?: boolean; variants: ComponentVariant[] }) {
+  if (!c.choice) return [c.productId];
+  return [...new Set(c.variants.map((v) => v.productId ?? c.productId))];
+}
+
+/** Nom d'une possibilité d'un « choix au client » : « Produit » ou « Produit / Variante ». */
+export function choiceVariantTitle(productTitle: string, variantTitle: string) {
+  return !variantTitle || variantTitle === "Default Title" ? productTitle : `${productTitle} / ${variantTitle}`;
+}
+
+/** Valeur stockée en base pour retrouver un choix par produit : ",id1,id2,". */
+export function productIdsKey(ids: string[]) {
+  return ids.length ? `,${ids.join(",")},` : "";
+}
 
 /** "12,50" ou "12.50" -> 1250 centimes. Renvoie NaN si invalide. */
 export function toCents(value: string | number | null | undefined): number {

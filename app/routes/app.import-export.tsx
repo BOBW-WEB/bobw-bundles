@@ -132,7 +132,9 @@ export default function ImportExport() {
             colonne <code>bundle_id</code>. Pour en <strong>créer</strong> un, laisse{" "}
             <code>bundle_id</code> vide : les lignes avec le même <code>titre_pack</code> forment un
             bundle. Si <code>variantes_ids</code> est vide, toutes les variantes du produit sont
-            incluses.
+            incluses. Pour un produit au choix, mets plusieurs identifiants dans{" "}
+            <code>produit_id</code>, séparés par <code>|</code>, et le nom du choix dans{" "}
+            <code>produit</code>.
           </s-paragraph>
 
           <s-drop-zone

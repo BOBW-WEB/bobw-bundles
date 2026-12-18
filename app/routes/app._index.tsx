@@ -157,7 +157,7 @@ export default function BundleList() {
         if (!collectionProducts) return false;
         const inCollection =
           collectionProducts.has(b.productId) ||
-          b.components.some((c) => collectionProducts.has(c.productId));
+          b.components.some((c) => c.productIds.some((id) => collectionProducts.has(id)));
         if (!inCollection) return false;
       }
       if (!q) return true;
@@ -237,7 +237,7 @@ export default function BundleList() {
     const map = new Map<string, string>();
     bundles
       .filter((b) => selected.includes(b.id))
-      .forEach((b) => b.components.forEach((c) => map.set(c.productId, c.title)));
+      .forEach((b) => b.components.forEach((c) => !c.choice && map.set(c.productId, c.title)));
     return [...map.entries()].map(([productId, title]) => ({ productId, title }));
   }, [bundles, selected]);
 
