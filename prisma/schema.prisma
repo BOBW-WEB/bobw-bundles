@@ -83,6 +83,10 @@ model BundleComponent {
   percent        Float?
   // Montant verrouillé (mode €) : ne bouge pas quand le prix du pack change
   locked         Boolean @default(false)
+  // « Choix au client » : le client choisit un produit parmi plusieurs (ex. vinyle au choix)
+  isChoice       Boolean @default(false)
+  // Tous les produits du composant, sous la forme ",id1,id2," (pour la synchro d'un choix)
+  productIds     String  @default("")
 
   @@index([bundleId])
 }

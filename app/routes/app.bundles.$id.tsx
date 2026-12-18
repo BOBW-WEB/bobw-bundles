@@ -15,6 +15,7 @@ import {
 import {
   buildPackVariants,
   centsToString,
+  choiceVariantTitle,
   computeAllocation,
   splitKeepingLocked,
   toCents,
@@ -26,6 +27,7 @@ import {
 import { getCatalogFilters } from "../models/catalog.server";
 import { productSearchQuery } from "../lib/catalog";
 import { Check, Field } from "../components/Field";
+import { TagsField } from "../components/TagsField";
 
 const EMPTY_FORM: BundleFormData = {
   title: "",
@@ -256,10 +258,13 @@ export default function BundleEditor() {
       action: "select",
       multiple: true,
       filter: { variants: true, ...(merge ? { query: filterQuery } : {}) },
-      selectionIds: form.components.map((c) => ({
-        id: c.productId,
-        variants: c.variants.map((v) => ({ id: v.id })),
-      })),
+      // Les « choix au client » se modifient avec leur propre bouton.
+      selectionIds: form.components
+        .filter((c) => !c.choice)
+        .map((c) => ({
+          id: c.productId,
+          variants: c.variants.map((v) => ({ id: v.id })),
+        })),
     });
     if (!selection) return;
 
@@ -267,7 +272,7 @@ export default function BundleEditor() {
       const picked = selection
         .filter((p) => p.id !== productId)
         .map((p) => {
-          const previous = f.components.find((c) => c.productId === p.id);
+          const previous = f.components.find((c) => !c.choice && c.productId === p.id);
           const variants = (p.variants ?? [])
             .filter((v) => v.id)
             .map((v) => ({
@@ -285,14 +290,72 @@ export default function BundleEditor() {
             locked: previous?.locked ?? false,
           };
         });
-      if (!merge) return { ...f, components: picked };
-      return {
-        ...f,
-        components: [
-          ...f.components.map((c) => picked.find((p) => p.productId === c.productId) ?? c),
-          ...picked.filter((p) => !f.components.some((c) => c.productId === p.productId)),
-        ],
+      // On garde l'ordre actuel ; les nouveaux produits vont à la fin.
+      const kept = f.components.flatMap((c) => {
+        if (c.choice) return [c];
+        const updated = picked.find((p) => p.productId === c.productId);
+        if (updated) return [updated];
+        return merge ? [c] : [];
+      });
+      const added = picked.filter((p) => !f.components.some((c) => !c.choice && c.productId === p.productId));
+      return { ...f, components: [...kept, ...added] };
+    });
+  };
+
+  // « Choix au client » : le client choisit UN produit parmi plusieurs fiches produit
+  // (ex. un vinyle parmi 3). index = choix à modifier, sinon un nouveau choix est ajouté.
+  const pickChoice = async (index?: number) => {
+    const current = index === undefined ? undefined : form.components[index];
+    const byProduct = new Map<string, { id: string }[]>();
+    for (const v of current?.variants ?? []) {
+      const pid = v.productId ?? current!.productId;
+      byProduct.set(pid, [...(byProduct.get(pid) ?? []), { id: v.id }]);
+    }
+    const selection = await shopify.resourcePicker({
+      type: "product",
+      action: "select",
+      multiple: true,
+      filter: { variants: true, ...(filterQuery ? { query: filterQuery } : {}) },
+      selectionIds: [...byProduct.entries()].map(([id, variants]) => ({ id, variants })),
+    });
+    if (!selection || selection.length === 0) return;
+
+    const variants = selection
+      .filter((p) => p.id !== productId)
+      .flatMap((p) =>
+        (p.variants ?? [])
+          .filter((v) => v.id)
+          .map((v) => ({
+            id: v.id as string,
+            title: choiceVariantTitle(p.title, v.title || "Default Title"),
+            price: String(v.price ?? "0"),
+            productId: p.id,
+            productTitle: p.title,
+          })),
+      );
+    if (variants.length === 0) return;
+    const imageUrl = selection[0].images?.[0]?.originalSrc ?? current?.imageUrl ?? null;
+
+    setForm((f) => {
+      if (current && index !== undefined) {
+        return {
+          ...f,
+          components: f.components.map((c, i) =>
+            i === index ? { ...c, productId: variants[0].productId, variants, imageUrl } : c,
+          ),
+        };
+      }
+      const choice: ComponentInput = {
+        choice: true,
+        productId: variants[0].productId,
+        productTitle: "Au choix",
+        quantity: 1,
+        variants,
+        value: "",
+        imageUrl,
+        locked: false,
       };
+      return { ...f, components: [...f.components, choice] };
     });
   };
 
@@ -584,9 +647,14 @@ export default function BundleEditor() {
                   Choisis les produits du pack : tu peux chercher, filtrer et choisir les variantes
                   incluses (par exemple toutes les tailles).
                 </s-text>
-                <s-button variant="primary" icon="product" onClick={pickProducts}>
-                  Choisir les produits
-                </s-button>
+                <s-button-group>
+                  <s-button slot="primary-action" variant="primary" icon="product" onClick={pickProducts}>
+                    Choisir les produits
+                  </s-button>
+                  <s-button slot="secondary-actions" onClick={() => pickChoice()}>
+                    Ajouter un produit au choix
+                  </s-button>
+                </s-button-group>
               </s-stack>
             </s-box>
           )}
@@ -597,7 +665,7 @@ export default function BundleEditor() {
             const share = hasAmount && priceCents > 0 ? Math.round((amount / priceCents) * 1000) / 10 : null;
             const unitNormal = toCents(c.variants[0]?.price ?? "0");
             return (
-              <s-box key={c.productId} padding="base" border="base" borderRadius="large">
+              <s-box key={c.choice ? `choice:${index}` : c.productId} padding="base" border="base" borderRadius="large">
                 <s-stack gap="base">
                   <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
                     <s-stack direction="inline" gap="base" alignItems="center">
@@ -605,11 +673,13 @@ export default function BundleEditor() {
                       <s-stack gap="small-300">
                         <s-stack direction="inline" gap="small-200" alignItems="center">
                           <s-text type="strong">{c.productTitle}</s-text>
+                          {c.choice && <s-badge tone="info">Au choix du client</s-badge>}
                           {c.locked && form.priceMode === "eur" && (
                             <s-badge icon="lock" tone="info">Verrouillé</s-badge>
                           )}
                         </s-stack>
                         <s-text color="subdued">
+                          {c.choice ? `${c.variants.length} possibilité${c.variants.length > 1 ? "s" : ""} · ` : ""}
                           Prix normal : {formatEuros(unitNormal)}
                           {c.quantity > 1 ? ` × ${c.quantity} = ${formatEuros(unitNormal * c.quantity)}` : ""}
                         </s-text>
@@ -641,10 +711,25 @@ export default function BundleEditor() {
                     </s-button-group>
                   </s-stack>
 
-                  <s-stack direction="inline" gap="small-200">
+                  {c.choice && (
+                    <Field
+                      label="Nom du choix (affiché au client)"
+                      placeholder="Ex. Vinyle au choix"
+                      value={c.productTitle}
+                      onValue={(v) => setComponent(index, { productTitle: v })}
+                      details="C’est le nom de l’option sur la fiche du pack. Le client choisit une des possibilités ci-dessous."
+                    />
+                  )}
+
+                  <s-stack direction="inline" gap="small-200" alignItems="center">
                     {c.variants.map((v) => (
                       <s-badge key={v.id}>{v.title === "Default Title" ? "Variante unique" : v.title}</s-badge>
                     ))}
+                    {c.choice && (
+                      <s-button variant="tertiary" icon="edit" onClick={() => pickChoice(index)}>
+                        Modifier les produits du choix
+                      </s-button>
+                    )}
                   </s-stack>
 
                   <s-grid gridTemplateColumns="1fr 2fr 1.5fr" gap="base" alignItems="end">
@@ -697,9 +782,14 @@ export default function BundleEditor() {
 
           {form.components.length > 0 && (
             <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
-              <s-button onClick={pickProducts} icon="plus">
-                Ajouter / modifier les produits
-              </s-button>
+              <s-button-group>
+                <s-button slot="secondary-actions" onClick={pickProducts} icon="plus">
+                  Ajouter / modifier les produits
+                </s-button>
+                <s-button slot="secondary-actions" onClick={() => pickChoice()} icon="plus">
+                  Ajouter un produit au choix
+                </s-button>
+              </s-button-group>
               {pack.error ? (
                 <s-badge tone="critical">{pack.error}</s-badge>
               ) : (
@@ -767,7 +857,7 @@ export default function BundleEditor() {
                     const a = allocation.amounts[i];
                     const ok = a !== undefined && Number.isFinite(a);
                     return (
-                      <s-table-row key={c.productId}>
+                      <s-table-row key={c.choice ? `choice:${i}` : c.productId}>
                         <s-table-cell>{c.productTitle}</s-table-cell>
                         <s-table-cell>{c.quantity}</s-table-cell>
                         <s-table-cell>{ok ? formatEuros(a / c.quantity) : "—"}</s-table-cell>
@@ -856,12 +946,7 @@ export default function BundleEditor() {
 
       <s-section slot="aside" heading="Organisation du produit">
         <s-stack gap="base">
-          <Field
-            label="Tags"
-            details="Séparés par des virgules"
-            value={form.tags}
-            onValue={(v) => set("tags", v)}
-          />
+          <TagsField label="Tags" value={form.tags} onChange={(v) => set("tags", v)} />
           {productId && (
             <s-link href={`shopify://admin/products/${productId.split("/").pop()}`} target="_blank">
               Images, SEO et collections : modifier dans Shopify

@@ -161,10 +161,15 @@ export async function refreshPackInventory(admin: Admin, packProductId: string) 
   return { updated };
 }
 
+/** Filtre Prisma : composants qui utilisent ce produit (directement ou dans un « choix au client »). */
+export function componentUsesProduct(productId: string) {
+  return { OR: [{ productId }, { productIds: { contains: `,${productId},` } }] };
+}
+
 /** Recalcule le stock des packs qui contiennent ce produit. */
 export async function refreshPacksContaining(admin: Admin, shop: string, componentProductId: string) {
   const bundles = await prisma.bundle.findMany({
-    where: { shop, components: { some: { productId: componentProductId } } },
+    where: { shop, components: { some: componentUsesProduct(componentProductId) } },
     select: { productId: true },
   });
   for (const b of bundles) await refreshPackInventory(admin, b.productId);

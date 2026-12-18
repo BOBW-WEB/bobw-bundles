@@ -21,6 +21,7 @@ import {
 } from "../models/bundle.server";
 import { getCatalogFilters } from "../models/catalog.server";
 import { Check, Field, sanitizeDecimal } from "../components/Field";
+import { TagsField } from "../components/TagsField";
 import { formatEuros, toCents } from "../lib/bundle-pricing";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -156,7 +157,7 @@ export default function BundleList() {
         if (!collectionProducts) return false;
         const inCollection =
           collectionProducts.has(b.productId) ||
-          b.components.some((c) => collectionProducts.has(c.productId));
+          b.components.some((c) => c.productIds.some((id) => collectionProducts.has(id)));
         if (!inCollection) return false;
       }
       if (!q) return true;
@@ -236,7 +237,7 @@ export default function BundleList() {
     const map = new Map<string, string>();
     bundles
       .filter((b) => selected.includes(b.id))
-      .forEach((b) => b.components.forEach((c) => map.set(c.productId, c.title)));
+      .forEach((b) => b.components.forEach((c) => !c.choice && map.set(c.productId, c.title)));
     return [...map.entries()].map(([productId, title]) => ({ productId, title }));
   }, [bundles, selected]);
 
@@ -532,12 +533,7 @@ export default function BundleList() {
                 ) : bulkKind === "price-set" ? (
                   <Field decimal label="Nouveau prix" suffix="€" placeholder="0,00" value={bulkValue} onValue={setBulkValue} />
                 ) : (
-                  <Field
-                    label="Tags"
-                    placeholder="noel, promo"
-                    value={bulkValue}
-                    onValue={setBulkValue}
-                  />
+                  <TagsField label="Tags" value={bulkValue} onChange={setBulkValue} />
                 )}
                 <s-button
                   variant="primary"

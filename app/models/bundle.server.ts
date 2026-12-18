@@ -6,7 +6,9 @@ import {
   buildPackVariants,
   centsToString,
   computeAllocation,
+  componentProductIds,
   normalPriceCents,
+  productIdsKey,
   rescaleComponents,
   splitByWeights,
   splitKeepingLocked,
@@ -147,6 +149,13 @@ export function validateBundle(data: BundleFormData) {
     if (c.variants.length === 0) {
       errors.push(`Choisis au moins une variante pour « ${c.productTitle} ».`);
     }
+    if (c.choice) {
+      if (!c.productTitle.trim()) errors.push("Donne un nom au choix (ex. « Vinyle au choix »).");
+      const titles = c.variants.map((v) => v.title.trim().toLowerCase());
+      if (new Set(titles).size !== titles.length) {
+        errors.push(`Deux possibilités de « ${c.productTitle} » ont le même nom : renomme un des produits.`);
+      }
+    }
   }
 
   const allocation = computeAllocation(data.priceMode, priceCents, data.components);
@@ -171,7 +180,7 @@ export async function saveBundle(
 
   // Un pack ne peut pas contenir un autre pack.
   const nested = await prisma.bundle.findFirst({
-    where: { shop, productId: { in: data.components.map((c) => c.productId) } },
+    where: { shop, productId: { in: data.components.flatMap((c) => componentProductIds(c)) } },
   });
   if (nested) {
     return { ok: false, errors: [`« ${nested.title} » est déjà un bundle : il ne peut pas être un composant.`] };
@@ -326,11 +335,15 @@ export async function saveBundle(
   const previousKnown = new Map<string, string>();
   if (existing) {
     const rows = await prisma.bundleComponent.findMany({ where: { bundleId: existing.id } });
-    rows.forEach((r) => previousKnown.set(r.productId, r.knownVariantsJson));
+    rows.forEach((r) => {
+      if (!r.isChoice) previousKnown.set(r.productId, r.knownVariantsJson);
+    });
   }
 
   // Produits nouveaux dans le bundle : on note toutes leurs variantes actuelles.
-  const missingKnown = data.components.filter((c) => !previousKnown.has(c.productId)).map((c) => c.productId);
+  const missingKnown = data.components
+    .filter((c) => !c.choice && !previousKnown.has(c.productId))
+    .map((c) => c.productId);
   if (missingKnown.length > 0) {
     const known = await gql<{
       nodes: ({ id: string; variants: { nodes: { id: string }[] } } | null)[];
@@ -348,9 +361,12 @@ export async function saveBundle(
   }
 
   const componentRows = data.components.map((c, i) => ({
-    knownVariantsJson: previousKnown.get(c.productId) ?? "[]",
+    // Un « choix au client » ne reçoit jamais de nouvelles variantes automatiquement.
+    knownVariantsJson: c.choice ? "[]" : previousKnown.get(c.productId) ?? "[]",
     position: i,
     productId: c.productId,
+    isChoice: !!c.choice,
+    productIds: c.choice ? productIdsKey(componentProductIds(c)) : "",
     productTitle: c.productTitle,
     quantity: c.quantity,
     variantsJson: JSON.stringify(c.variants),
@@ -463,6 +479,7 @@ export async function loadBundleForm(admin: Admin, shop: string, bundleId: numbe
           ? String(c.percent ?? "")
           : centsToString(c.amountCents),
       locked: c.locked,
+      choice: c.isChoice,
     })),
   };
 
@@ -593,6 +610,9 @@ export async function listBundles(admin: Admin, shop: string) {
       stock: stocks.get(b.id) ?? null,
       components: b.components.map((c) => ({
         productId: c.productId,
+        /** Tous les produits du composant (plusieurs pour un « choix au client »). */
+        productIds: c.isChoice ? c.productIds.split(",").filter(Boolean) : [c.productId],
+        choice: c.isChoice,
         title: c.productTitle,
         quantity: c.quantity,
         amount: centsToString(c.amountCents),
@@ -866,7 +886,7 @@ export async function quickUpdateBundles(
 
     if (change.replaceComponent) {
       const r = change.replaceComponent;
-      const index = form.components.findIndex((c) => c.productId === r.fromProductId);
+      const index = form.components.findIndex((c) => !c.choice && c.productId === r.fromProductId);
       if (index === -1) {
         results.push({ id, title: form.title, ok: false, errors: ["Ne contient pas le produit à remplacer."] });
         continue;
