@@ -21,6 +21,7 @@ import {
 } from "../models/bundle.server";
 import { getCatalogFilters } from "../models/catalog.server";
 import { Check, Field, sanitizeDecimal } from "../components/Field";
+import { TagsField } from "../components/TagsField";
 import { formatEuros, toCents } from "../lib/bundle-pricing";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -532,12 +533,7 @@ export default function BundleList() {
                 ) : bulkKind === "price-set" ? (
                   <Field decimal label="Nouveau prix" suffix="€" placeholder="0,00" value={bulkValue} onValue={setBulkValue} />
                 ) : (
-                  <Field
-                    label="Tags"
-                    placeholder="noel, promo"
-                    value={bulkValue}
-                    onValue={setBulkValue}
-                  />
+                  <TagsField label="Tags" value={bulkValue} onChange={setBulkValue} />
                 )}
                 <s-button
                   variant="primary"

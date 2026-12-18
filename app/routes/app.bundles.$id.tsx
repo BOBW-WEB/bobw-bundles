@@ -26,6 +26,7 @@ import {
 import { getCatalogFilters } from "../models/catalog.server";
 import { productSearchQuery } from "../lib/catalog";
 import { Check, Field } from "../components/Field";
+import { TagsField } from "../components/TagsField";
 
 const EMPTY_FORM: BundleFormData = {
   title: "",
@@ -856,12 +857,7 @@ export default function BundleEditor() {
 
       <s-section slot="aside" heading="Organisation du produit">
         <s-stack gap="base">
-          <Field
-            label="Tags"
-            details="Séparés par des virgules"
-            value={form.tags}
-            onValue={(v) => set("tags", v)}
-          />
+          <TagsField label="Tags" value={form.tags} onChange={(v) => set("tags", v)} />
           {productId && (
             <s-link href={`shopify://admin/products/${productId.split("/").pop()}`} target="_blank">
               Images, SEO et collections : modifier dans Shopify
