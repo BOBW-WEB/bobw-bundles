@@ -1,0 +1,55 @@
+# APP DE PRODUCTION (Vercel), organisation partenaire BEST OF BOTH WORLDS. Ne pas utiliser avec « shopify app dev ».
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "44716aa5ad45f164c7c861b9425c6747"
+name = "BOBW-BUNDLE"
+application_url = "https://bobw-bundles.vercel.app"
+embedded = true
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "write_products,write_inventory,read_locations,read_orders,write_cart_transforms"
+
+[product.metafields.app.bundle_composition]
+type = "multi_line_text_field"
+name = "Composition du bundle"
+description = "Produits inclus et part du prix de chacun (géré par BOBW Bundles)"
+
+  [product.metafields.app.bundle_composition.access]
+  admin = "merchant_read"
+
+[webhooks]
+api_version = "2027-01"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+  # Phase 3 : synchro automatique des bundles quand un produit change
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/update"
+  topics = [ "products/update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/products/delete"
+  topics = [ "products/delete" ]
+
+  # Rupture du pack : recalcul du stock quand le stock d'un produit change
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/inventory_levels/update"
+  topics = [ "inventory_levels/update" ]
+
+  # Webhooks RGPD obligatoires pour l'App Store
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/compliance"
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
+
+[auth]
+redirect_urls = [ "https://bobw-bundles.vercel.app/api/auth" ]
+
+[build]
+automatically_update_urls_on_dev = false

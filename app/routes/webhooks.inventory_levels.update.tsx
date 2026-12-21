@@ -1,7 +1,6 @@
 // Webhook Shopify « inventory_levels/update » : le stock d'un produit a changé.
 // On recalcule le stock des packs qui le contiennent (rupture affichée sur la boutique).
 import type { ActionFunctionArgs } from "react-router";
-import { waitUntil } from "@vercel/functions";
 import { authenticate } from "../shopify.server";
 import { refreshPacksContaining } from "../models/inventory.server";
 
@@ -10,8 +9,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const itemId = (payload as { inventory_item_id?: number }).inventory_item_id;
 
   if (admin && itemId) {
-    // waitUntil garde la fonction Vercel en vie jusqu'à la fin du calcul.
-    waitUntil((async () => {
+    // Shopify attend une réponse rapide : le calcul continue en arrière-plan.
+    void (async () => {
       const response = await admin.graphql(
         `#graphql
         query ItemProduct($id: ID!) { inventoryItem(id: $id) { variant { product { id } } } }`,
@@ -22,7 +21,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       };
       const productId = json.data?.inventoryItem?.variant?.product.id;
       if (productId) await refreshPacksContaining(admin, shop, productId);
-    })().catch((error) => console.error(`[BOBW] stock item ${itemId} :`, error)));
+    })().catch((error) => console.error(`[BOBW] stock item ${itemId} :`, error));
   }
   return new Response(null, { status: 200 });
 };

@@ -1,8 +1,6 @@
 import type { Config } from "@react-router/dev/config";
-import { vercelPreset } from "@vercel/react-router/vite";
 
-// Déploiement sur Vercel (le preset n'a aucun effet sur « shopify app dev »).
+// Hébergement sur Railway : serveur Node classique (react-router-serve), aucun preset.
 export default {
   ssr: true,
-  presets: [vercelPreset()],
 } satisfies Config;
