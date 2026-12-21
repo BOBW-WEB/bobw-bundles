@@ -1,9 +1,9 @@
-# APP DE PRODUCTION (Vercel), organisation partenaire BEST OF BOTH WORLDS. Ne pas utiliser avec « shopify app dev ».
+# APP DE PRODUCTION (Railway), organisation partenaire BEST OF BOTH WORLDS. Ne pas utiliser avec « shopify app dev ».
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "44716aa5ad45f164c7c861b9425c6747"
 name = "BOBW-BUNDLE"
-application_url = "https://bobw-bundles.vercel.app"
+application_url = "https://bobw-bundles-production.up.railway.app"
 embedded = true
 
 [access_scopes]
@@ -49,7 +49,7 @@ api_version = "2027-01"
   compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]
 
 [auth]
-redirect_urls = [ "https://bobw-bundles.vercel.app/api/auth" ]
+redirect_urls = [ "https://bobw-bundles-production.up.railway.app/api/auth" ]
 
 [build]
 automatically_update_urls_on_dev = false
